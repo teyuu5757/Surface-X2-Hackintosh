@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>org.surfacedarwin.rotation</string>
+	<key>CFBundleName</key>
+	<string>Surface</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.1.21</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>To shut down in the usual way when the battery is nearly empty, so that your programs can save first. 电池快用完时正常关机，让各个应用先保存。</string>
+</dict>
+</plist>

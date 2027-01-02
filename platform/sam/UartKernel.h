@@ -75,4 +75,15 @@ struct Registers {
         else IOSleep(1);
     }
 };
+
+// 27.3-1.1.21. The same registers while the machine sleeps (drivers/battery/SleepLook.h), or as if it did: from one processor with its interrupts off. So nothing here puts a thread to sleep, takes a lock or a
+// clock's vote: what the driver has opened stays as it is, and each wait is one on the clock.
+struct StillRegisters {
+    Registers<> &of;
+    uint32_t get(Region r, unsigned off) { return of.get(r, off); }
+    void set(Region r, unsigned off, uint32_t value) { of.set(r, off, value); }
+    static uint64_t us() { return surface6::uptimeUs(); }
+    static void delay() { SerialClock::spin(1); }
+    static void wait(uint64_t) { SerialClock::spin(3); }
+};
 } // namespace sam

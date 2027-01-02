@@ -8,6 +8,7 @@
 //   surface-rotation turn DEGREES    turns the picture once: 0, 90, 180 or 270, clockwise
 //   surface-rotation lock | unlock   keeps the picture as it is, or lets it turn again
 //   surface-rotation rate [HZ]       the modes of this size that differ only in the rate; with HZ: takes that one for 20 seconds
+//   surface-rotation ending [ask]    whether it may shut the system down when the battery is empty; with ASK: the system asks the user for that
 //
 // WindowServer draws the turned picture itself and converts the touches, as for any display; the driver of the screen notices nothing. No public
 // function sets the angle, CoreGraphics only reads it. As in yzddmr6/onepluspad-2pro-macos (7e6ee045, Sm8750Rotate/daemon/sm8750-rotated.m,
@@ -17,9 +18,14 @@
 // 27.3-1.1.8: it also takes the refresh rate down when the display's driver names a limit, in the saver mode, and back again (Capper.h). That needs nothing
 // private: CoreGraphics changes the mode, for as long as this program runs.
 //
+// 27.3-1.1.21: when the battery is nearly empty it has the system shut down, as if the user had chosen it, so that every program can save first. The driver of the battery says when (SurfaceEnding,
+// platform/sam/SurfaceSAM.cpp); nobody else can. That is the event of Apple's QA1134 to the login window, and the system lets a program send it only if the user has agreed once. The question is never put by
+// itself, only by "ending ask" with somebody in front of the machine; without the user's yes nothing is sent, the driver hears why, and the kernel ends the programs in order itself.
+//
 // The log: log show --last 10m --predicate 'subsystem == "org.surfacedarwin.rotation"'
 #import <Foundation/Foundation.h>
 #include <CoreGraphics/CoreGraphics.h>
+#include <CoreServices/CoreServices.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/IOMessage.h>
 #include <dlfcn.h>
@@ -168,6 +174,53 @@ static void tell(int degrees)
     if (rc) say(@"the driver did not take %d degrees: %#x", degrees, rc);
 }
 
+// ---- an empty battery
+static io_service_t gBattery;
+static io_object_t gBatteryInterest;
+static int gEndToken;
+enum { kEndAllowed = 1, kEndUnasked, kEndRefused, kEndUnknown };     // what the agent leaves for "ending"; 0: there is no agent
+
+// To whom, or whether it may. The system's answer comes at once, but for ASK, which waits for the user.
+static OSStatus shutDown(bool send, bool ask)
+{
+    const ProcessSerialNumber window = {0, 1};      // kSystemProcess: the login window of this session (QA1134)
+    AEAddressDesc to = {typeNull, NULL};
+    OSStatus err = AECreateDesc(typeProcessSerialNumber, &window, sizeof(window), &to);
+    if (!err) err = AEDeterminePermissionToAutomateTarget(&to, kCoreEventClass, kAEShutDown, ask);
+    if (!err && send) {
+        AppleEvent event = {typeNull, NULL}, reply = {typeNull, NULL};
+        err = AECreateAppleEvent(kCoreEventClass, kAEShutDown, &to, kAutoGenerateReturnID, kAnyTransactionID, &event);
+        if (!err) err = AESendMessage(&event, &reply, kAENoReply | kAEDoNotPromptForUserConsent, kAEDefaultTimeout);
+        AEDisposeDesc(&event);
+        AEDisposeDesc(&reply);
+    }
+    AEDisposeDesc(&to);
+    return err;
+}
+
+static void mayEnd(bool ask)
+{
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        const OSStatus err = shutDown(false, ask);
+        notify_set_state(gEndToken, !err ? kEndAllowed : err == errAEEventWouldRequireUserConsent ? kEndUnasked : err == errAEEventNotPermitted ? kEndRefused : kEndUnknown);
+        say(@"shutting down for an empty battery: %d", (int)err);
+    });
+}
+
+// Of the session in front, and not in the login window, where nobody has anything to save.
+static void lookEnding(void)
+{
+    static bool done;
+    NSNumber *left = gBattery && !done ? CFBridgingRelease(IORegistryEntryCreateCFProperty(gBattery, CFSTR("SurfaceEnding"), NULL, 0)) : nil;
+    NSDictionary *s = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    if (![left isKindOfClass:NSNumber.class] || left.intValue <= 0 || ![s[(__bridge NSString *)kCGSessionLoginDoneKey] boolValue] || !inFront()) return;
+    done = true;
+    const OSStatus err = shutDown(true, false);
+    say(@"the battery is nearly empty, %d seconds are left; asked the system to shut down: %d", left.intValue, (int)err);
+    const kern_return_t rc = IORegistryEntrySetCFProperty(gBattery, CFSTR("SurfaceEndAnswer"), (__bridge CFNumberRef)@((int)err));
+    if (rc) say(@"the driver did not take the answer: %#x", rc);
+}
+
 // ---- the agent
 static Turner gTurner;
 static CFRunLoopTimerRef gTimer;
@@ -289,6 +342,23 @@ static void foundScreen(void *ctx, io_iterator_t all)
     if (gPort) look();
 }
 
+static void heardBattery(void *ctx, io_service_t service, natural_t type, void *argument)
+{
+    (void)ctx; (void)service; (void)argument;
+    if (type == kIOMessageServicePropertyChange) lookEnding();
+}
+
+static void foundBattery(void *ctx, io_iterator_t all)
+{
+    (void)ctx;
+    for (io_service_t s; (s = IOIteratorNext(all));) {
+        if (gBattery) { IOObjectRelease(s); continue; }
+        gBattery = s;
+        IOServiceAddInterestNotification(gPort, s, kIOGeneralInterest, heardBattery, NULL, &gBatteryInterest);
+    }
+    lookEnding();
+}
+
 static void changed(CGDirectDisplayID d, CGDisplayChangeSummaryFlags flags, void *ctx)
 {
     (void)d; (void)ctx;
@@ -311,6 +381,12 @@ static int agent(void)
     if (IOServiceAddMatchingNotification(port, kIOFirstMatchNotification, IOServiceMatching(kDriver.UTF8String), found, NULL, &all)) return 1;
     io_iterator_t screens;
     const bool has = !IOServiceAddMatchingNotification(port, kIOFirstMatchNotification, IOServiceMatching(kScreen.UTF8String), foundScreen, NULL, &screens);
+    int ask;
+    notify_register_check(NAME ".ending", &gEndToken);
+    notify_register_dispatch(NAME ".ending.ask", &ask, dispatch_get_main_queue(), ^(int t) { (void)t; if (inFront()) mayEnd(true); });
+    mayEnd(false);
+    io_iterator_t batteries;
+    if (!IOServiceAddMatchingNotification(port, kIOFirstMatchNotification, IOServiceMatching("SurfaceSAM"), foundBattery, NULL, &batteries)) foundBattery(NULL, batteries);
     say(@"begun, %d degrees and %d Hz are shown", degreesShown(panel()), rateShown(panel()));
     found(NULL, all);
     if (has) foundScreen(NULL, screens);
@@ -363,6 +439,21 @@ static int rate(int hz)
     return 0;           // and the system goes back by itself
 }
 
+// The permission belongs to the agent, so the agent asks for it, and this only tells what it has found.
+static int ending(bool ask)
+{
+    static const char *const words[] = {"no agent", "allowed", "not asked yet", "refused (System Settings, Privacy & Security, Automation)", "not known"};
+    int token;
+    uint64_t now = 0;
+    if (notify_register_check(NAME ".ending", &token) || notify_get_state(token, &now)) return 1;
+    if (ask && now != kEndAllowed && now) {
+        notify_post(NAME ".ending.ask");
+        for (unsigned i = 0; i < 120 && now != kEndAllowed && !(now == kEndRefused && i); ++i) { sleep(1); notify_get_state(token, &now); }
+    }
+    puts(words[now <= kEndUnknown ? now : kEndUnknown]);
+    return now == kEndAllowed ? 0 : 1;
+}
+
 static int lock(bool on)
 {
     CFPreferencesSetAppValue(CFSTR("Locked"), on ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(NAME));
@@ -382,9 +473,10 @@ int main(int argc, char **argv)
         const char *what = argv[1];
         if (argc == 2 && !strcmp(what, "status")) return status();
         if (!strcmp(what, "rate") && argc <= 3) return rate(argc == 3 ? atoi(argv[2]) : 0);
+        if (!strcmp(what, "ending") && (argc == 2 || (argc == 3 && !strcmp(argv[2], "ask")))) return ending(argc == 3);
         if (argc == 3 && !strcmp(what, "turn")) return turnOnce(atoi(argv[2]));
         if (argc == 2 && (!strcmp(what, "lock") || !strcmp(what, "unlock"))) return lock(what[0] == 'l');
-        fprintf(stderr, "surface-rotation [status | turn DEGREES | lock | unlock | rate [HZ]]\n");
+        fprintf(stderr, "surface-rotation [status | turn DEGREES | lock | unlock | rate [HZ] | ending [ask]]\n");
         return 2;
     }
 }
