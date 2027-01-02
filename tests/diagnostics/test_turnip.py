@@ -98,6 +98,21 @@ class TurnipReport(unittest.TestCase):
             path = Path(directory) / "surface-gpu.log"
             path.write_text(asked + steps + second + new)
             REPORT["main"]([str(path)])
+        # A GPU that switches itself off: the text is GpuOff.h's.
+        words = (ROOT / "drivers/gpu/GpuOff.h").read_text()
+        words = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', words[words.index("return snprintf(text,room,"):].split(";")[0])).replace("%u", "%d")
+        lines = kernel_format("M7 turnip off note=") .replace("%c", "%s") % ("?", 300, 0, 0, 7000)
+        lines += kernel_format("M7 turnip off %s") % (words % (2, 0, 300, 900, 400, 60000, 41000, 12, 3, 140, 1, 0, 0, 0, 0, 0, 0, 390, 39000, 180), 70000)
+        lines += kernel_format("M7 turnip off %s") % (words % (3, 7, 0, 900, 400, 60000, 41000, 12, 3, 140, 1, 2, 0x80000e01, 1, 0x10062, 5, 0, 390, 39000, 180), 80000)
+        off = read(asked + lines)["off"]
+        self.assertEqual((off[0]["note"], off[1]["entries"], off[1]["wakemost"], off[2]["refusedat"], off[2]["at"]), ("?", 400, 180, 0x80000e01, 80000))
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()) as told:
+            path = Path(directory) / "surface-gpu.log"
+            path.write_text(asked + steps + lines)
+            REPORT["main"]([str(path)])
+        for what in ("it begins, after 300 us", "41000 of 60000 ms; 390 jobs found it off and waited 100 us each, 180 at the most", "given up for this start, for somebody came", "2 ACCESSES WITHOUT A VOTE, the last a write of e01",
+                     "the first 62 of pipe 1: 5, now 0"):
+            self.assertIn(what, told.getvalue())
         self.assertIn("lost a step for it", said.getvalue())
         self.assertIn("pictures at a lower one beside programs", said.getvalue())
         self.assertIn("950 at the most", said.getvalue())

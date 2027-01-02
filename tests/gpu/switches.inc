@@ -31,9 +31,11 @@ static void price(bool on) {priced=on;}
 static size_t price(char *text,size_t room) {return size_t(snprintf(text,room,"on=%d",priced));}
 }
 #include "../../drivers/gpu/GpuEase.h"
-namespace m7 { inline unsigned lineWish=0,mostWish=9,easeWish=0; inline int lineNow=0; }
+#include "../../drivers/gpu/GpuOff.h"
+namespace m7 { inline unsigned lineWish=0,mostWish=9,easeWish=0,offWished=0; inline int lineNow=0; }
 // switches
 
+struct struct_wakes {uint32_t count,sum,most;};
 static bool closed;                 // whether the zero goes with the text
 static int ask(const char *name,const char *value,std::string *out=nullptr)
 {
@@ -49,7 +51,7 @@ static int ask(const char *name,const char *value,std::string *out=nullptr)
 
 int main()
 {
-    assert(all.size()==8);
+    assert(all.size()==10);
     std::string text;
     for (bool zero:{true,false}) {
     closed=zero;turnip::priced=-1;
@@ -66,7 +68,18 @@ int main()
     for (const char *wrong:{"0","10","-1"}) assert(ask("surface_gpu_most",wrong)==EINVAL && m7::mostWish==9);
     for (const char *percent:{"50","100","150","0"}) assert(!ask("surface_gpu_ease",percent) && m7::easeWish==unsigned(atoi(percent)));
     for (const char *wrong:{"1","49","151","-75"}) assert(ask("surface_gpu_ease",wrong)==EINVAL && !m7::easeWish);
+    for (const char *us:{"1","100","300","20000","0"}) assert(!ask("surface_gpu_off",us) && m7::offWished==unsigned(atoi(us)));
+    for (const char *wrong:{"2","99","20001","-300"}) assert(ask("surface_gpu_off",wrong)==EINVAL && !m7::offWished);
     // The longest text there is fits, with its zero.
+    {
+        using namespace m7;
+        OffState s;
+        memset(static_cast<void *>(&s),255,sizeof(s));s.wasDark=false;
+        OffGate g;
+        g.refused=g.refusedAt=~0u;
+        OffNote::say(s,g,struct_wakes{~0u,~0u,~0u});
+        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room-1 && text.rfind("wakemost=4294967295")+19==text.size() && text.find(" refusedat=ffffffff ")!=std::string::npos);
+    }
     {
         using m7::PictureNote;
         for (uint32_t *v:{&PictureNote::why,&PictureNote::row,&PictureNote::base,&PictureNote::beat,&PictureNote::hold,&PictureNote::calls,&PictureNote::lifts,&PictureNote::raised,&PictureNote::lowered,

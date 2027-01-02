@@ -28,6 +28,7 @@ uint32_t switched() {return switches;}
 // A program's job after a rest, as the core tells of it: once for each.
 static bool wish;
 static uint32_t lifted_;
+Wakes wakes() {return {3,120,55};}
 bool lifted() {const bool was=wish;wish=false;return was;}
 uint32_t lifts() {return lifted_;}
 // Since when no program has given the GPU a job.
@@ -94,7 +95,7 @@ static IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*handler)(void *
     attached.line=line;++attached.times;attached.handler=handler;*readback=attached.readback;
     return attached.answer;
 }
-static unsigned lineWish=1, mostWish=9, easeWish=0;
+static unsigned lineWish=1, mostWish=9, easeWish=0, offWished=0;
 static int lineNow=-1;
 // What everybody may read (GpuNote.h).
 struct GpuNote {
@@ -109,7 +110,8 @@ struct Driver {
     static unsigned ticks() {return clock;}
     static unsigned looks;
     static int temperature() {++looks;return celsius;}
-    struct {void line(const char *,...) {} void flush() {}} journal;
+    struct {unsigned lines=0;void line(const char *,...) {++lines;} void flush() {}} journal;
+    OffGate guard;
     struct Sensors {bool open(unsigned,unsigned) {return true;} unsigned get(unsigned) {return 0;}} heat,heatRom;
     Broker *broker=nullptr;
     unsigned first=0;
@@ -459,6 +461,43 @@ int main() {
         n.broker.trace.data->pointer.pace=&pace;
         n.run(6000,30);assert(n.level==9 && n.d.ladder.trying==9 && !n.d.ease.on);
         easeWish=0;disk=disks;turnip::wish=false;
+    }
+    // debug.surface_gpu_off (GpuOff.h), the driver's half: it waits until the clock is set and nothing else is on trial, and the word on the disk comes first.
+    {
+        offWished=300;
+        {
+            Boot n;
+            assert(!n.d.offWish(0));
+            n.run(100,30);
+            n.d.tuneFailed=0;n.d.ladder.trying=0;n.d.rings.state='+';n.d.line.note.state='+';
+            assert(n.d.offWish(0)==300);
+            n.d.ladder.trying=9;assert(!n.d.offWish(0) && n.d.offWish(300)==300);n.d.ladder.trying=0;
+            n.d.rings.state='r';assert(!n.d.offWish(0));n.d.rings.state='+';
+            n.d.line.note.state='s';assert(!n.d.offWish(0));n.d.line.note.state='+';
+            n.d.tuneFailed=1;assert(!n.d.offWish(0));n.d.tuneFailed=0;
+            offWished=0;assert(!n.d.offWish(0) && !n.d.offWish(300));
+            assert(!disk.count(Driver::offFile) && !n.d.offNote('?',20000) && disk[Driver::offFile].substr(0,6)=="?20000");
+            assert(!n.d.offNote('+',0) && disk[Driver::offFile][0]=='+' && !n.d.offNote('?',300) && !n.d.offNote('-',300) && disk[Driver::offFile][0]=='-' && !n.d.offNote('?',300));
+            broken=true;assert(n.d.offNote('+',0)==OffState::NoNote && disk[Driver::offFile][0]=='?');broken=false;
+            // That one is still there at the next start: the machine ended while it was on.
+            assert(n.d.offNote('?',300)==OffState::Died && disk[Driver::offFile][0]=='?');
+            disk.erase(Driver::offFile);broken=true;assert(n.d.offNote('?',300)==OffState::NoNote);broken=false;
+            // A line when something changes, and every minute while it is on.
+            OffState o;n.d.offMark=0;
+            const unsigned had=n.d.journal.lines,from=surface6::upMs;
+            n.d.offSay(o);n.d.offSay(o);assert(n.d.journal.lines==had);
+            o.state=OffState::On;o.us=300;n.d.offSay(o);n.d.offSay(o);assert(n.d.journal.lines==had+1 && OffNote::wakeMost==55);
+            surface6::upMs+=59999;n.d.offSay(o);assert(n.d.journal.lines==had+1);surface6::upMs+=1;n.d.offSay(o);assert(n.d.journal.lines==had+2);
+            o.state=OffState::Ended;o.why=OffState::Hung;o.us=0;n.d.offSay(o);surface6::upMs+=70000;n.d.offSay(o);assert(n.d.journal.lines==had+3);
+            surface6::upMs=from;
+            // The desktop goes and comes back, or the machine goes down behind it: that is no end without a word.
+            assert(!n.d.offNote('?',300));
+            o.state=OffState::On;o.us=300;n.d.seated=true;n.d.offSay(o);assert(disk[Driver::offFile][0]=='?');
+            n.d.seated=false;n.d.offSay(o);assert(disk[Driver::offFile][0]=='+');
+            n.d.seated=true;n.d.offSay(o);assert(disk[Driver::offFile][0]=='?');
+            o.us=1;n.d.seated=false;n.d.offSay(o);assert(disk[Driver::offFile][0]=='?');
+        }
+        disk.erase(Driver::offFile);
     }
     {
         Boot s;turnip::now.served=true;

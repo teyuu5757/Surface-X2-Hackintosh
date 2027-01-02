@@ -70,6 +70,8 @@ struct Turnip {
     } pace;
     /* A program's job after a rest (handed): when the last one came, whether the service thread has not taken note yet, how often. */
     struct {uint64_t last=0;uint32_t wish=0,count=0;} lift;
+    /* Writes that the GMU has dropped because the GPU was off (fenceStatus): since when this one is given again, and what has come of them. */
+    struct {uint64_t from=0;turnip::Wakes all{};} wake;
     turnip::Hang hang=turnip::NoHang;
     bool halted=false;                                  /* between halt() and revive(): the GPU's registers are not there */
 };
@@ -99,6 +101,12 @@ struct Inside {
 
 uint32_t rd(uint32_t reg) {return g->setup.bus.rd(g->setup.bus.cookie,reg);}
 void wr(uint32_t reg,uint32_t value) {g->setup.bus.wr(g->setup.bus.cookie,reg,value);}
+/* Keeps the GPU on for a thread of the Surface's driver, as long as it lasts. NOT OK: it did not come on, and nothing of it may be touched. */
+struct Awake {
+    const bool ok;
+    Awake():ok(!g->setup.bus.hold || g->setup.bus.hold(g->setup.bus.cookie)) {}
+    ~Awake() {if(ok && g->setup.bus.let)g->setup.bus.let(g->setup.bus.cookie);}
+};
 uint32_t mmu(uint32_t at) {return g->setup.bus.mmu(g->setup.bus.cookie,at);}
 void mmuPut(uint32_t at,uint32_t value) {g->setup.bus.mmuPut(g->setup.bus.cookie,at,value);}
 void delay(uint32_t us) {g->setup.bus.delay(g->setup.bus.cookie,us);}
@@ -253,6 +261,14 @@ int fenceStatus(void *,int clear,uint32_t *status)
     *status=0;
     if(!in.open)return 1;
     *status=rd(A8XX_GMUAO_AHB_FENCE_STATUS);
+    /* Under the rings' lock, as every write of a pointer. */
+    auto &w=g->wake;
+    if(*status) {if(!w.from)w.from=GpuNow()|1;}
+    else if(w.from) {
+        const uint32_t us=uint32_t(GpuAbsToNs(GpuNow()-w.from)/1000);
+        w.from=0;
+        ++w.all.count;w.all.sum+=us;if(w.all.most<us)w.all.most=us;
+    }
     if(clear && *status)wr(A8XX_GMUAO_AHB_FENCE_STATUS_CLR,A830_AHB_FENCE_STATUS_CLR_VALUE);
     return 0;
 }
@@ -300,15 +316,15 @@ enum : uint32_t {LineIdle=64,LineLost=8,LineRound=4096};   /* so many calls in a
 void add(uint32_t &counter,uint32_t n=1) {__atomic_add_fetch(&counter,n,__ATOMIC_RELAXED);}
 /* The GPU raises it no more. */
 void hush() {wr(A8XX_RBBM_INT_0_MASK,0);barrier();(void)rd(A8XX_RBBM_INT_0_MASK);}
-/* For good: at the interrupt controller first, for that works whatever the GPU is at. */
-void giveUp(uint32_t fault)
+/* For good: at the interrupt controller first, for that works whatever the GPU is at. TOUCH: its own registers may be touched now. */
+void giveUp(uint32_t fault,bool touch=true)
 {
     auto &l=g->line;
     uint32_t none=0;
     __atomic_compare_exchange_n(&l.fault,&none,fault,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
     __atomic_store_n(&l.how,uint32_t(turnip::HeedNot),__ATOMIC_RELEASE);
     if(g->setup.bus.silence)g->setup.bus.silence(g->setup.bus.cookie);
-    hush();
+    if(touch)hush();
 }
 /* The number of the newest job that has ended, of all rings together: it only tells whether there is a new one. */
 uint32_t numbers()
@@ -359,6 +375,20 @@ void raised(void *)
     if(!in.open)return;                                 /* stop() came while this was on its way, and has silenced the line */
     gpuPrice.interrupt();
     const GpuTimed all(GpuPrice::Handler);
+    /* What raised it was on a moment ago. If it has gone off since, nothing of it is touched: the ends are in memory, and a line that stays up counts as one with no reason. */
+    const struct Alive {
+        const uint32_t how;
+        Alive():how(g->setup.bus.alive?g->setup.bus.alive(g->setup.bus.cookie):1) {}
+        ~Alive() {if(how==2)g->setup.bus.done(g->setup.bus.cookie);}
+    } alive;
+    if(!alive.how) {
+        add(l.heard.empty);
+        if(++l.idle>=LineIdle) {giveUp(turnip::Storm,false);return;}
+        if(__atomic_load_n(&l.how,__ATOMIC_ACQUIRE)!=turnip::Rely)return;
+        g->device.completed();
+        GpuCallEnter(l.retire);
+        return;
+    }
     const auto reads=[] {const GpuTimed time(GpuPrice::HandlerReads);return rd(A8XX_RBBM_INT_0_STATUS);};
     const uint32_t why=reads()&LineBits;
     if(why) {const GpuTimed time(GpuPrice::HandlerClears);wr(A8XX_RBBM_INT_CLEAR_CMD,why);barrier();}
@@ -399,7 +429,7 @@ void lineWatched()
     if(ends==l.ends && l.alone) {
         add(l.heard.lost);
         l.alone=false;
-        if(l.heard.lost-l.past>=LineLost) {giveUp(turnip::LostSome);return;}
+        if(l.heard.lost-l.past>=LineLost) {const Awake awake;giveUp(turnip::LostSome,awake.ok);return;}
     } else l.alone=ends==l.ends && now!=l.numbers;
     l.numbers=now;l.ends=ends;
 }
@@ -684,10 +714,14 @@ bool stands(uint64_t now)
     if(g->rings.submitted()==g->rings.retired()) {p.armed=false;return false;}
     if(p.armed && now-p.at<GpuNsToAbs(LookNs))return false;
     p.at=now;
+    /* Nearly every job is over before the second look. So the first one only takes the time, and no register is read, nor the GPU held for it (../GpuOff.h). */
+    if(!p.armed) {p={};p.at=p.moved=now;p.armed=true;return false;}
+    const Awake awake;
+    if(!awake.ok)return now-p.moved>=GpuNsToAbs(StandsNs);
     const uint32_t ended=numbers(),read=rd(A8XX_CP_RB_RPTR),left=pipeRead(A8XX_PIPE_BR,A8XX_CP_IB1_REM_SIZE);
     const uint64_t commands=pipeRead(A8XX_PIPE_BR,A8XX_CP_IB1_BASE)|uint64_t(pipeRead(A8XX_PIPE_BR,A8XX_CP_IB1_BASE_HI))<<32;
-    const bool same=p.armed && ended==p.ended && read==p.read && left==p.left && commands==p.commands;
-    p.armed=true;p.ended=ended;p.read=read;p.left=left;p.commands=commands;
+    const bool same=ended==p.ended && read==p.read && left==p.left && commands==p.commands;
+    p.ended=ended;p.read=read;p.left=left;p.commands=commands;
     if(!same || rd(A8XX_RBBM_STATUS)&A8XX_RBBM_STATUS_GPU_BUSY_IGN_AHB_CP)p.moved=now;
     return now-p.moved>=GpuNsToAbs(StandsNs);
 }
@@ -699,7 +733,7 @@ uint32_t start(const Setup &setup,Report &report)
     report={};
     if(g)return fail(report,kIOReturnBusy);
     const Bus &bus=setup.bus;
-    if(!bus.rd || !bus.wr || !bus.mmu || !bus.mmuPut || !bus.mmuWide || !bus.delay || !bus.prepare || !bus.normal || !bus.healthy ||
+    if(!bus.hold!=!bus.let || !bus.hold!=!bus.alive || !bus.hold!=!bus.done || !bus.rd || !bus.wr || !bus.mmu || !bus.mmuPut || !bus.mmuWide || !bus.delay || !bus.prepare || !bus.normal || !bus.healthy ||
         !bus.step || !setup.sqe || !setup.aqe || !setup.sqeBytes || !setup.aqeBytes)return fail(report,kIOReturnBadArgument);
     g=new Turnip;
     if(!g)return fail(report,kIOReturnNoMemory);
@@ -781,6 +815,7 @@ void hurry()
     __atomic_store_n(&g->lift.wish,1u,__ATOMIC_SEQ_CST);
     GpuWakeup(&g->lift.wish);
 }
+Wakes wakes() {return g?g->wake.all:Wakes{};}
 uint32_t alone()
 {
     const uint64_t last=g?__atomic_load_n(&g->lift.last,__ATOMIC_ACQUIRE):0,now=GpuNow();
@@ -847,6 +882,8 @@ uint32_t heed(Heed how)
     if(!g || !g->running)return uint32_t(kIOReturnNotReady);
     auto &l=g->line;
     const Bus &bus=g->setup.bus;
+    const Awake awake;
+    if(!awake.ok)return uint32_t(kIOReturnNotResponding);
     if(how==HeedNot) {
         /* The line stays with the controller: the GPU just does not raise it. */
         if(__atomic_exchange_n(&l.how,uint32_t(HeedNot),__ATOMIC_ACQ_REL)!=HeedNot)hush();

@@ -36,6 +36,8 @@ inline int lineNow=-1;
 inline unsigned mostWish=9;
 // debug.surface_gpu_ease (GpuEase.h): in the balanced mode the highest clock only while something needs it. 50 to 150, how many percent of their time the pictures may take; 0: the rule of GpuScale.h alone.
 inline unsigned easeWish=0;
+// debug.surface_gpu_off (GpuOff.h): the GPU may switch itself off when it has had nothing to do for so many microseconds, 100 to 20000; 1: the rehearsal, in which it stays on; 0: it never does.
+inline unsigned offWished=0;
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
     uint8_t *data=nullptr;
@@ -503,6 +505,42 @@ struct Device {
         governor.level=Governor::safe;tuneFailed=0;
         if (broker && broker->trace.data) broker->trace.data->stats.v[Stats::Level]=governor.level;
     }
+    // debug.surface_gpu_off, GpuOff.h: what was asked for. NOW: what is in force. It begins only when nothing else is being tried with the GPU, for a start that ends then would be laid at the other's door.
+    unsigned offWish(unsigned now) const {
+        const unsigned wish=__atomic_load_n(&offWished,__ATOMIC_ACQUIRE);
+        return now || (tuned && !tuneFailed && !ladder.trying && !rings.trying() && !line.note.trying()) ? wish:now;
+    }
+    static constexpr const char *offFile="surface-gpuoff-" SURFACE_VERSION ".txt";
+    // MARK: '?' before it begins, '+' when it has ended in order, '-' when something was wrong. 0, or OffState::Why: then it must not begin. What is on the disk is looked at first: a '?' is there only if the
+    // machine ended while it was on, and then it is not tried again with this version, unless somebody removes the file.
+    char offMark=0;
+    __attribute__((noinline)) unsigned offNote(char mark,unsigned us) {
+        char word[surface6::DataNote::size+1]={};
+        unsigned why=OffState::None;
+        int err=0;
+        if (mark=='?' && !(err=surface6::DataNote::read(offFile,word)) && word[0]=='?') why=OffState::Died;
+        if (!why) {
+            snprintf(word,sizeof(word),"%c%u",mark,us);
+            if ((err=surface6::DataNote::write(offFile,word))) why=OffState::NoNote;
+            else offMark=mark;
+        }
+        journal.line("M7 turnip off note=%c us=%u why=%u error=%u at=%u\n",mark,us,why,unsigned(err),surface6::uptimeMs());
+        journal.flush();
+        return why;
+    }
+    // Into the journal when it changes, and every minute while it is on; for debug.surface_gpu_offstate at every look.
+    unsigned offSaid=0, offSaidAt=0;
+    __attribute__((noinline)) void offSay(const OffState &s) {
+        OffNote::say(s,guard,turnip::wakes());
+        // The desktop leaves first at a shutdown, while there is a volume for the word; at the GPU's own end there may be none any more.
+        if (s.us>=OffState::least && offMark==(seated ? '+':'?')) (void)offNote(seated ? '?':'+',s.us);
+        const unsigned at=surface6::uptimeMs(),what=s.state<<24|s.why<<16|s.us;
+        if (what==offSaid && (!s.us || at-offSaidAt<60000)) return;
+        offSaid=what;offSaidAt=at;
+        char text[OffNote::room];
+        OffNote::print(text);
+        journal.line("M7 turnip off %s at=%u\n",text,at);
+    }
     // rc29: the display may start after the GPU.
     CursorLayer *cursor() {
         if (!layer && broker) layer=__atomic_load_n(&broker->layer,__ATOMIC_ACQUIRE);
@@ -567,11 +605,18 @@ struct Device {
         else if (reg>=0x100000) gate.set(reg-0x100000,v);
         else cc.set(reg,v);
     }
+    // The one place where a register of the GPU is touched, and so the one place for the gate (GpuOff.h).
+    OffGate guard;
     unsigned rd(unsigned dw) {
+        if (!guard.may(dw,false)) return ~0u;
         if (dw>=0x9e000/4 && dw<0xa0000/4) return cc.get(dw*4-0x90000);
         return dw<0x90000/4 ? regs.get(dw*4):~0u;
     }
-    void wr(unsigned dw,unsigned v) {if (dw<0x90000/4) regs.set(dw*4,v);}
+    void wr(unsigned dw,unsigned v) {
+        if (!guard.may(dw,true)) return;
+        if (dw<0x90000/4) regs.set(dw*4,v);
+        guard.wrote(dw,v);
+    }
     unsigned mmu(unsigned off) {return iommu.get(off);}
     void mmu(unsigned off,unsigned val) {iommu.set(off,val);}
     uint64_t mmuFar(unsigned off) {
@@ -623,7 +668,8 @@ struct Device {
         else if (step==turnip::Checks) journal.show("Surface GPU: %u %s %u\n",step,names[step],unsigned(value));
         else if (step!=turnip::Running && step<sizeof(names)/sizeof(names[0])) journal.show("Surface GPU: %u %s\n",step,names[step]);
         // The end of a recovery that failed can find the graphics part without power, and then a look at it would end the machine.
-        const bool on=!(rd(0x1f7e8)&3);
+        // And where it may go off by itself, this line is not worth waking it for.
+        const bool on=!OffGate::read(guard.on) && !(rd(0x1f7e8)&3);
         const auto seen=[&](unsigned word) {return on ? rd(word):~0u;};
         journal.line("M7 turnip step=%u value=%llx at=%u route=%u now=%u status=%x detail=%x read=%x tables=%u streams=%u bits=%u mismatch=%x "
             "ttbr0=%llx list=%u pairs=%u triplets=%u clock=%llx phase=%u mode=%x rptr=%u wptr=%u busy=%x fault=%x early=%u late=%u unset=%u first=%x got=%x sync=%x\n",
