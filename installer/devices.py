@@ -5,7 +5,7 @@
 
   devices.py WORK        WORK/data (the owner's firmware and settings), WORK/hal, WORK/camera-app, WORK/rotation, WORK/absent -> WORK/devices
 
-What is not in WORK is not in the folder either, and stays on the Surface as it is; only the small files of userspace/quit and userspace/tidy are always there. WORK/rotation is made by userspace/rotation/build.py. WORK/absent has x1e-absentd (third_party/
+What is not in WORK is not in the folder either, and stays on the Surface as it is; only the small files of userspace/quit, userspace/tidy and userspace/color are always there. WORK/rotation is made by userspace/rotation/build.py. WORK/absent has x1e-absentd (third_party/
 snapdragon-hackintosh/stage4-absentd/build.sh), which stands in for two services of the system that cannot run here. WORK/data needs adsp_dtbs.elf and qcadsp8480.mbn (Microsoft's audio firmware package for the Surface Pro 2076), sensors.pack (drivers/sensors/
 pack.py) and front.txt and rear.txt (drivers/camera/module.py). None of them is in this repository, and none may be put there."""
 import hashlib
@@ -15,7 +15,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 ROTATION = ("surface-rotation", "org.surfacedarwin.rotation.plist")
-SMALL = {"quit": ("surface-quit", "org.surfacedarwin.quit.plist"), "tidy": ("surface-tidy", "org.surfacedarwin.tidy.plist")}       # from this repository, always
+SMALL = {"quit": ("surface-quit", "org.surfacedarwin.quit.plist"), "tidy": ("surface-tidy", "org.surfacedarwin.tidy.plist"), "color": ("SurfacePro13OLED.icc",)}       # from this repository, always
 DATA = {"adsp_dtbs.elf": b"\x7fELF", "qcadsp8480.mbn": b"\x7fELF", "sensors.pack": b"SNSPACK1", "front.txt": b"size ", "rear.txt": b"size "}
 
 

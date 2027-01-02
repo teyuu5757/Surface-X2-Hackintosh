@@ -125,6 +125,9 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `drivers/wifi/WifiCountry.h` 从附近路由器的广播里得出国家码，再由 `surface_mhi.py` 交给无线组件。`WifiLink.h` 从网络的广播里看出它是第几代 Wi-Fi、频道多宽，只用于显示。`WifiScanCacheNotify.h` 来自国光的项目，在系统取走扫描结果后再通知一次。隔空投送的接口 `awdl0` 由启动参数 `x1e-awdl=1` 打开（`installer/desktop.py`）。
 - 无线电在数据包之间是否打盹：`debug.surface_wifi_rest`，1 总是，但要等连接稳定半分钟（每次开机都是这样），0 从不，-1 听 macOS 的，2 只在黑屏时。ath12k 收不到这个变化，在 Linux 里也一样；`surface_mhi.py`（`SLEEP`）把它转告固件，并让无线电在接入点的每个 DTIM 醒来，与 2026 年 7 月以后的 Linux 相同。`debug.x1e_wifi_stats` 的 `rest:` 一行写着固件被告知了什么。2 由 `RadioRest.h` 决定：黑屏满十秒、这段时间每秒收发不到 20 个包，无线电才可以打盹；收发多起来，或者屏幕开始点亮，就停止。`debug.surface_wifi_dark=0` 把它关掉。
 - `drivers/display/SurfacePanel.cpp` 处理面板亮度和触控驱动的请求，与同一扩展里的显示驱动分开。
+- 内屏的颜色：`userspace/color/SurfacePro13OLED.icc`，由 `installer/panel_profile.py` 从一张测量表生成。`surface-rotation` 在每个用户的会话里只选用它一次；之后用户自己换成别的，就保持用户选的。`surface-rotation color before` 退回原来的配置（Display P3），`color ours` 重新用这一份，只写 `color` 会说出现在用的是哪一份。
+  - 数值从哪来：是微软给这个型号的典型值，包括三原色、黑和十级灰，不属于任何一台机器。实测（微软测的）：这些数值本身。由它们算出：从第 15 级起所有灰阶用同一个 2.229 次幂，误差在 2.1 % 以内；第 7 级时屏幕比它更暗。推断：它们描述的是未经校正的屏幕本身，依据是三原色与屏幕自报的数值（EDID）吻合。我们没有测过自己的屏幕。
+  - 为什么不放微软自己的配置文件：那是微软的文件，不能转发；而且它们描述的是 Windows 校正以后的屏幕，用在这里也不对。
 - 刷新率：`drivers/display/PanelRate.h` 在 60、90 和 120 Hz 之间切换。节能模式最多 90 Hz：驱动报出上限，`userspace/rotation/` 里的后台程序（`Capper.h`）请系统换模式，离开节能模式时换回。`PanelStill.h` 让静止的画面降到 30 Hz，并在每次开机时先验证；`PanelFollow.h` 让刷新率跟着内容变（开机时打开，`debug.surface_follow=0` 关闭），`FollowProof.h` 在每个版本第一次开机时验证一次，`FollowNote.h` 把结果记在盘上；`RateDriver.h` 决定什么时候做这些事。
   - 亮度：`Panel.h` 写面板并读回核对，`X1EBacklight.h` 是交给系统的亮度服务，也负责熄屏和重新点亮。点亮失败会一直重试。
     - `PanelLight.h` 是在 Surface 上量出的“档位 → 亮度”曲线。以前按正比换算，除了最高档都比系统要的暗，滑块一半时只有应有亮度的三分之一左右。

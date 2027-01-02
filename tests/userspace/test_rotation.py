@@ -14,7 +14,7 @@ class Rotation(unittest.TestCase):
     def test_rules(self):
         with tempfile.TemporaryDirectory() as tmp:
             tool = Path(tmp) / "test"
-            for name in ("rotation.c", "rate.c"):
+            for name in ("rotation.c", "rate.c", "color.c"):
                 subprocess.run(["clang", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined",
                                 Path(__file__).with_name(name), "-o", tool], check=True)
                 done = subprocess.run([tool], capture_output=True, text=True)
@@ -33,6 +33,8 @@ class Rotation(unittest.TestCase):
             self.assertEqual(sorted(job["LimitLoadToSessionType"]), ["Aqua", "LoginWindow"])
             self.assertEqual(subprocess.run([program, "nonsense"], capture_output=True).returncode, 2)
             self.assertEqual(subprocess.run([program, "turn", "45"], capture_output=True).returncode, 2)      # and nothing is turned
+            self.assertEqual(subprocess.run([program, "color", "other"], capture_output=True).returncode, 2)
+            self.assertEqual(subprocess.run([program, "color", "ours"], capture_output=True).returncode, 1)     # this Mac's display is not the one that was measured
 
 
 if __name__ == "__main__":
