@@ -23,6 +23,12 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - **Correction to 1.1.14:** it gave up after 2049 times, but this does not show that the first 2000 were good. The old code stopped comparing after the first time that all was the same, so each of the first two runs compared only once [reckoned]. Nor can the giving up be called a false alarm: the register that differed (0x9e64) is in the list of those to be restored, and all of the last four comparisons differed [source, measured].
 - **Now it compares for as long as it is on** [host]: every second at first, every 30 seconds after 60 times, and it gives up after four differences in a row. It also gives up if no comparison came about in a minute, and does not take that for a good sign. Every register that differs goes into the journal, with its pipe, its number and the values before and after.
 - **`debug.surface_gpu_offstate` says more** [host]: `wakein=` sorts the times it takes to wake into eight steps, `talked=` says how often the firmware was busy with something else during the slow ones, and `restms=` is the time it was really off. The old `offms` is too low.
+- Confirmed on the Surface [measured], beside a film:
+  - **The registers are all right.** With `debug.surface_gpu_off=300`, really off, they were compared 86 times and never differed; the GPU woke about 21,000 times and did not give up.
+  - **Beside a film the GPU takes 0.36 to 0.40 W instead of 0.80 W.** It is off for about two thirds of the time, and there are still 119 to 120 pictures a second. While dragging, scrolling and in Mission Control it takes 0.4 to 0.6 W less, with the same pictures. The whole machine took less both times (11.4 and 11.9 W against 12.4 and 12.5 W), but two runs are too few for a figure.
+  - The price: the first job after a rest mostly takes 0.4 to 1.5 ms longer (one of six kinds did not). Waking takes 0.25 ms as a rule, but 1 to 2 ms once in a hundred times or so; the cause is being looked for.
+  - **It cannot stay on yet.** Six seconds after the value was changed to 600 microseconds, the rings reported a failure; the driver brought the GPU back in 52 ms and turned the switch off by itself. The machine did not restart and the pictures went on. The cause is being looked for.
+  - `debug.surface_idle_clock=1` was on twice for 20 seconds beside a film, and no clock fell, with `debug.surface_quiet` off as well.
 - Still 0 at the start. The core is unchanged [host].
 
 ## 27.3-1.1.15 (2027-01-02)
