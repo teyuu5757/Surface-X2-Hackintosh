@@ -164,7 +164,7 @@ public:
             if (__atomic_load_n(&c->apple, __ATOMIC_ACQUIRE) == this && c->pace.bell(slot, target)) thread_wakeup(reinterpret_cast<event_t>(&c->pace));
         return result;
     }
-    // Both of the wishes that a driver has for itself (UsbWishes.h). The second call is for the driver's own class only.
+    // Both of the wishes that a driver has for itself (UsbWishes.h), and never setPowerFloor(), which is a lock. The second call is for the driver's own class only.
     void wish(unsigned long to) { (void)changePowerStateTo(to); (void)changePowerStateToPriv(to); }
 #endif
     uint64_t XHCI_READ64(void *base, uint32_t offset) override

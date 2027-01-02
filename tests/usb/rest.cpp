@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // One worker for two controllers. The plugs, service threads, router and
-// power management go on during pause(), floor() and disk writes.
+// power management go on during pause() and disk writes, and macOS sets up what is plugged in.
 // Times in simulated ms. review() has what was found in the first version, by name; it is run with the rest.
 #include "../../drivers/usb/UsbRest.h"
 #include "../../drivers/usb/UsbSupply.h"
@@ -33,14 +33,20 @@ struct Port {
     bool power = true, run = true, halted = false, hush = false, reserved = false;
     unsigned pm = 3, downDelay = 24, haltDelay = 16, upDelay = 12;
     unsigned suspendAt = 0, haltAt = 0, eventAt = 0;
-    // The kernel's part: the highest of its two wishes counts. MOVES: which of them the floor does; ALONE: as until 27.3-1.1.8, the floor by itself; REFUSES: it does not take 2.
-    unsigned wishes[2] = {3, 3}, moves = 0, seenWishes = 0;
-    bool alone = false, refuses = false;
+    // The kernel's part: the highest of its two wishes counts. ALONE: only the first one is told, as until 27.3-1.1.8.
+    unsigned wishes[2] = {3, 3}, seenWishes = 0;
+    bool alone = false;
     unsigned top() const { return wishes[0] > wishes[1] ? wishes[0] : wishes[1]; }
     void saw() { seenWishes = wishes[0] << 4 | wishes[1]; }
-    void wish(unsigned to) { wishes[0] = wishes[1] = to; settle(); }
     void settle();
-    int apples(unsigned to);
+    int wish(unsigned to);
+    // macOS's setPowerFloor(): a lock. Who calls it with a state has it until he calls it with 0, everybody else stands until then. macOS has it while it sets up a device (SETUP ms), which
+    // is what MADE says; it does not let go sooner because the device has been pulled out. OLD: our thread calls it, as until 27.3-1.1.22.
+    enum Who { Nobody, Ours, Macos };
+    Who has = Nobody;
+    bool floor(Who who, unsigned to) { if (has != Nobody && has != who) return false; has = to ? who : Nobody; wishes[0] = to; settle(); return true; }
+    bool old = false, made = false, pulled = false;
+    unsigned setUp = 40, madeAt = 0;
     unsigned lowers = 0, raises = 0, delivered = 0, writes = 0, reads = 0, why = 0;
     unsigned drop = 0, step = 0, takes = 0, timeouts = 0;
     bool never = false, turns = false;
@@ -188,7 +194,7 @@ struct Machine {
         }
         (&p == &a ? calmA : calmB) = r.rests && r.proven && !r.dead && seen == 2;
         CHECK(p.reserved == p.rest.rests);
-        CHECK(p.rest.rests || p.alone || (p.wishes[0] == 3 && p.wishes[1] == 3));          // as it was found
+        CHECK(p.rest.rests || p.wishes[1] == 3);          // whatever macOS does with the other one
         CHECK(!p.hush || (p.reserved && !p.owner));
         CHECK(!p.rest.rests || p.rule.rests || p.rule.dead);
     }
@@ -280,32 +286,25 @@ void Port::settle()
     if (top() > 2) suspendAt = 0;
     else if (pm == 3 && !never && !suspendAt) suspendAt = m.time + downDelay;
 }
-int Port::floor(unsigned to)
-{
-    struct { Port &p; int floor(unsigned v) { return p.apples(v); } void wish(unsigned v) { p.wish(v); } } both{*this};
-    return alone ? apples(to) : surface6::usbFloor(both, to);
-}
-int Port::apples(unsigned to)
+// It waits for nothing.
+int Port::wish(unsigned to)
 {
     if (!pm) return -1;
-    if (to == 2 && refuses) return -2;
-    wishes[moves] = to;
-    if (to == 2) {
-        CHECK(m.wanted && reserved && !owner);
-        ++lowers;
-        settle();
-    } else {
-        CHECK(to == 3 && !hush);
-        suspendAt = 0;
-        ++raises;
-        if (pm != 1 && succeeds && raises >= succeeds && pm != 3 && !eventAt) raise();
-        for (unsigned i = 0; i < 500 && pm != 1 && !on(); ++i) pause(1);
-    }
+    CHECK(to == 2 ? m.wanted && reserved && !owner : to == 3 && !hush);
+    if (old) CHECK(floor(Ours, to));
+    wishes[0] = to;
+    if (!alone) wishes[1] = to;
+    settle();
+    if (to == 2) { ++lowers; return 0; }
+    ++raises;
+    if (pm != 1 && succeeds && raises >= succeeds && pm != 3 && !eventAt) raise();
     return 0;
 }
 void Port::plug(bool in)
 {
     connected = in;
+    made = false;
+    pulled = madeAt;
     portsc[1] = in ? 1 : 0;
     changedAt = m.time;
     waitingSince = 0;
@@ -343,7 +342,10 @@ void Port::tick(unsigned now)
     if (!runs() || whole()) dirtySince = 0;
     else if (!dirtySince) dirtySince = now;
     CHECK(!dirtySince || now - dirtySince < 120);
-    if (connected && !on() && succeeds && pm >= 2) {
+    // Its first order needs a controller that runs; after that only the time counts.
+    if (!madeAt && connected && !made && on() && floor(Macos, 2)) { madeAt = now + setUp; pulled = false; }
+    if (madeAt && now == madeAt) { madeAt = 0; made = connected && !pulled; CHECK(floor(Macos, 0)); }
+    if (connected && !made && !old && succeeds && pm >= 2) {
         if (!waitingSince) waitingSince = now;
         CHECK(now - waitingSince < 2000);
     } else waitingSince = 0;
@@ -392,7 +394,7 @@ static void times()
         ++cases;
     }
     // Freshness, trial, and retry deadlines across the wrap. A short trial
-    // cannot pass just because floor(3) took the rest of its ten seconds.
+    // cannot pass just because the way back took the rest of its ten seconds.
     const unsigned start = ~0u - 500;
     // Exercise the live (not dead) branch separately from the driver's
     // actual went() call, which is covered by review("trial").
@@ -450,7 +452,7 @@ static void faults()
         m.a.pm = 0;
         m.wanted = true;
         m.run(30000);
-        CHECK(!m.a.reads && !m.a.lowers && m.a.floor(2) != 0);
+        CHECK(!m.a.reads && !m.a.lowers && m.a.wish(2) != 0);
         m.a.pm = 3;
         m.a.portsc[0] = 1u << 17;
         m.run(80000);
@@ -490,7 +492,7 @@ static void faults()
 static void changes()
 {
     // A second socket can be held while the first rests. A router that
-    // asks during floor(3) sees no grant until service has finished startup.
+    // asks on the way back sees no grant until service has finished startup.
     for (unsigned delay : {1u, 7u, 16u}) {
         Machine m;
         m.a.haltDelay = delay;
@@ -509,7 +511,7 @@ static void changes()
         ++cases;
     }
     // A self-start can also complete safely after the registers are back,
-    // before floor(3) is called. No events can complete while hushed.
+    // before it is told to go to 3. No events can complete while hushed.
     {
         Machine m;
         m.rest();
@@ -549,8 +551,8 @@ static void changes()
         CHECK(m.a.runs() && m.a.whole() && !m.a.reserved);
         ++cases;
     }
-    // Sweep both sides of the halt, a whole poll interval, and a floor
-    // that returns just before completion. Pull again during or after startup.
+    // Sweep both sides of the halt, a whole poll interval, and a start that
+    // takes half a second. Pull again during or after startup.
     for (unsigned up : {1u, 500u, 511u}) for (unsigned at = 24; at <= 110; ++at) {
         Machine m;
         Port &p = m.a;
@@ -659,7 +661,7 @@ static void review(const char *name)
     } else if (!strcmp(name, "retry")) {
         m.rest();
         m.wanted = false;
-        // Event arrives 1 ms after floor's 500 ms and up's 1000 ms.
+        // Event arrives 1 ms after up's 1500 ms.
         // By the next retry the controller is running with every word back.
         p.upDelay = 1501;
         m.run(5000);
@@ -775,23 +777,19 @@ static void supplies()
       CHECK(n.supply.nominal && n.supply.step.failed && !n.supply.step.proven && n.supply.lows == 1); ++cases; }
 }
 
-// What was measured on the Surface with 27.3-1.1.8, and that it goes now, whichever of the two wishes the floor moves.
+// What was measured on the Surface with 27.3-1.1.8, when only one of the two was told, and that it goes with both.
 static void wishes()
 {
     using Why = surface6::UsbWhy;
-    for (unsigned moves = 0; moves < 2; ++moves) {
-        Machine m; m.a.moves = m.b.moves = moves; m.a.alone = m.b.alone = true; m.b.known = true; m.wanted = true; m.run(120000);
-        for (Port *p : {&m.a, &m.b})
-            CHECK(p->rule.failed && p->why == Why::Stays && p->step == Port::Rest::Done && p->pm == 3 && p->on() && !p->writes && !p->rest.rests && p->seenWishes == (moves ? 0x32u : 0x23u));
-        ++cases;
-        Machine n; n.a.moves = n.b.moves = moves; n.b.known = true; n.wanted = true; n.run(120000);
-        CHECK(n.a.hush && n.b.hush && n.a.pm == 2 && n.a.seenWishes == 0x22 && n.a.rule.proven && !n.a.rule.failed);
-        n.a.plug(true); n.run(2000); CHECK(n.a.on() && n.a.wishes[0] == 3 && n.a.wishes[1] == 3 && n.b.hush);
-        n.wanted = false; n.run(2000); CHECK(n.b.on() && n.b.wishes[0] == 3 && n.b.wishes[1] == 3);
-        ++cases;
-    }
-    // One that does not take the floor is not pulled down by the wishes.
-    { Machine m; m.a.refuses = true; m.wanted = true; m.run(60000); CHECK(m.a.why == Why::Stays && m.a.pm == 3 && m.a.seenWishes == 0x33 && !m.a.lowers && m.a.rule.failed); ++cases; }
+    Machine m; m.a.alone = m.b.alone = true; m.b.known = true; m.wanted = true; m.run(120000);
+    for (Port *p : {&m.a, &m.b})
+        CHECK(p->rule.failed && p->why == Why::Stays && p->step == Port::Rest::Done && p->pm == 3 && p->on() && !p->writes && !p->rest.rests && p->seenWishes == 0x23u);
+    ++cases;
+    Machine n; n.b.known = true; n.wanted = true; n.run(120000);
+    CHECK(n.a.hush && n.b.hush && n.a.pm == 2 && n.a.seenWishes == 0x22 && n.a.rule.proven && !n.a.rule.failed);
+    n.a.plug(true); n.run(2000); CHECK(n.a.on() && n.a.wishes[1] == 3 && n.b.hush);
+    n.wanted = false; n.run(2000); CHECK(n.b.on() && n.b.wishes[0] == 3 && n.b.wishes[1] == 3);
+    ++cases;
     // As the kernel prints them: on the Surface with 27.3-1.1.8, on a Mac's empty controller, on its way, and what is none of it.
     using W = surface6::UsbWishes;
 #define IS(name, v) "<key>" name "</key><integer size=\"32\" ID=\"7\">" v "</integer>"
@@ -802,6 +800,41 @@ static void wishes()
     CHECK(W::of("<dict>" IS("CapabilityFlags", "0x8000") "</dict>", "CapabilityFlags") == W::none);
 #undef IS
     ++cases;
+}
+
+// What a socket is for: that macOS sets up what is plugged into it, before, in and after every kind of rest.
+static void devices()
+{
+    // Measured with 27.3-1.1.22. In the trial of ten seconds, long after it, and with the rest over and switched off: the controller runs, nothing has failed, and there is no device.
+    for (unsigned when : {13000u, 45000u, 300000u}) for (const bool off : {false, true}) {
+        Machine m; Port &p = m.a; p.old = true; m.wanted = true; m.run(when);
+        CHECK(p.lowers);
+        if (off) { m.wanted = false; m.run(1000); }
+        p.plug(true); m.run(30000);
+        CHECK(p.on() && p.whole() && !p.rule.failed && !p.made && p.has == Port::Ours);
+        p.plug(false); m.run(500); p.plug(true); m.run(5000); CHECK(!p.made);      // plugged in once more: no difference
+        ++cases;
+    }
+    // Now: at any of these moments, and again and again. TICK() holds each to two seconds.
+    for (const unsigned when : {1000u, 9990u, 10020u, 13000u, 20010u, 20030u, 45000u, 300000u}) for (const bool off : {false, true}) {
+        Machine m; Port &p = m.a; m.wanted = true; m.run(when);
+        if (off) { m.wanted = false; m.run(1000); }
+        for (unsigned i = 0; i < 4; ++i) {
+            p.plug(true); m.run(2100); CHECK(p.made && p.on() && p.whole() && p.has == Port::Nobody && p.wishes[0] == 0 && p.wishes[1] == 3);
+            m.run(20000); CHECK(p.made && p.on());
+            p.plug(false); m.run(i % 2 ? 300 : 35000); CHECK(i % 2 || off || p.hush);
+        }
+        CHECK(!p.rule.failed);
+        ++cases;
+    }
+    // Pulled out while macOS sets it up, which it goes on with for 15 seconds: the controller may rest meanwhile, and what comes of it does not disturb the rest or the next device.
+    for (const unsigned held : {3000u, 9000u, 10040u, 15000u, 40000u}) {
+        Machine m; Port &p = m.a; m.wanted = true; m.run(45000);
+        p.setUp = held; p.plug(true); m.run(500); CHECK(p.has == Port::Macos);
+        p.plug(false); m.run(45000); CHECK(p.hush && p.has == Port::Nobody && p.wishes[1] == 2 && p.pm == 2);
+        p.setUp = 40; p.plug(true); m.run(2000); CHECK(p.made && p.on());
+        ++cases;
+    }
 }
 
 // The run bit: taken once macOS's driver is at 2, back right behind the PHYs and before that driver goes to 3, and never touched while the system sleeps.
@@ -900,6 +933,9 @@ int main()
     faults();
     changes();
     halts();
+    scenario = "devices";
+    devices();
+    scenario = "default";
     for (const char *name : {"trial", "restart", "note", "attach", "stays", "turns", "gone", "sleep", "raise", "wake", "resume", "core", "phy3", "phy2", "restore-core", "switch", "retry",
                              "late", "alone", "moment", "system"}) { scenario = name; review(name); ++cases; }
     scenario = "supply";

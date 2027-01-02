@@ -25,9 +25,6 @@
 #include "../../platform/Version.h"
 
 SYSCTL_DECL(_debug);
-// Not through the object's table, whose names here are made up (OriginalUsbXhciABI.h): the function itself, by its name in macOS's driver. It takes its own gate, and when it
-// raises the state it comes back with the controller started, or after half a second.
-extern "C" int surfaceUsbFloor(void *controller, unsigned long state) __asm("__ZN22AppleUSBHostController13setPowerFloorEm");
 
 struct UsbRestPort {
     using Rest = surface6::UsbRest<UsbRestPort>;
@@ -40,8 +37,10 @@ struct UsbRestPort {
     Rule rule{};
     unsigned step = 0, why = 0, times = 0, seconds = 0, fell = 0, slowest = 0;
     unsigned seen = 0;                          // the last state(), for who has no right to DRIVER
-    // Of the last time that it was told to rest, when it was there or given up: what the floor answered, who wanted what (UsbWishes.h), and the states of its ports, a digit each.
-    unsigned floorRc = 0, wishes = 0, below = 0;
+    // Of the last time that it was told to rest, when it was there or given up: who wanted what (UsbWishes.h), and the states of its ports, a digit each.
+    unsigned wishes = 0, below = 0;
+    // Three seconds after it came back for a plug: how many of its ports have something in them, and how many devices macOS has made of that, 16 and 1 each. 0: not asked yet.
+    unsigned met = 0, askAt = 0;
     bool running = false;                       // its thread
     bool second = false;                        // the last start has ended on a step of its trial
     bool calm = false;                          // it rests and has been through its trial; for the supply, under RAIL
@@ -51,15 +50,14 @@ struct UsbRestPort {
     unsigned get(unsigned at) const { return at < 0x8000 ? controller.regs[at / 4] : globals[(at - 0xc000) / 4]; }
     void set(unsigned at, unsigned v) { (at < 0x8000 ? controller.regs[at / 4] : globals[(at - 0xc000) / 4]) = v; __asm__ volatile("dsb oshst" ::: "memory"); }
     bool powered() const { return ::powered(which); }
-    int floor(unsigned to)
+    int wish(unsigned to)
     {
         if (!driver) return kIOReturnNoDevice;
-        struct { SurfaceXHCI &d; int floor(unsigned to) { return surfaceUsbFloor(&d, to); } void wish(unsigned to) { d.wish(to); } } both{*driver};
-        const int rc = surface6::usbFloor(both, to);
-        if (to == Rest::suspended) floorRc = unsigned(rc);
-        return rc;
+        driver->wish(to);
+        return 0;
     }
     void saw();
+    void meet();
     unsigned state() const { return driver ? unsigned(driver->getPowerState()) : 0; }
     // What macOS's driver has been told last (UsbRestDriver::goes), 0: nothing yet, and then it is where it is.
     unsigned told = 0;
@@ -144,9 +142,9 @@ struct UsbRestDriver {
     }
     static void tell(const UsbRestPort &p)
     {
-        platform.line("Surface M64 usbrest port=%u rests=%u fine=%u failed=%u why=%u step=%u times=%u seconds=%u slowest=%u state=%u phy2=%x phy3=%x core=%x floor=%x wishes=%04x ports=%x early=%u at=%u\n", p.which,
+        platform.line("Surface M64 usbrest port=%u rests=%u fine=%u failed=%u why=%u step=%u times=%u seconds=%u slowest=%u state=%u phy2=%x phy3=%x core=%x met=%02x wishes=%04x ports=%x early=%u at=%u\n", p.which,
                       unsigned(p.rule.rests), unsigned(p.rule.proven), unsigned(p.rule.failed), p.why, p.step, p.times, p.seconds, p.slowest, p.seen, p.rest.kept2, p.rest.kept3,
-                      p.rest.keptCore, p.floorRc, p.wishes, p.below, p.rest.early, now());
+                      p.rest.keptCore, p.met, p.wishes, p.below, p.rest.early, now());
     }
     // Before anything is done to a controller that may rest on a lower supply: true once that is at nominal. P is not calm any more, so it stays there.
     static bool nominal(UsbRestPort *p)
@@ -217,6 +215,8 @@ struct UsbRestDriver {
         if (p.rest.tookMs > p.slowest) p.slowest = p.rest.tookMs;
         p.rule.came(p.why, from, now());
         if (!p.why) __atomic_fetch_and(&shared->usbRests, ~(1u << p.which), __ATOMIC_SEQ_CST);
+        p.met = 0;
+        p.askAt = !p.why && !surface6::UsbPlug::empty(plug(p.which)) ? now() + 3000 : 0;
         tell(p);
     }
     static void sleep(UsbRestPort &p)
@@ -254,6 +254,8 @@ struct UsbRestDriver {
                 case Rule::Up: wake(p); break;
                 case Rule::Nothing: break;
                 }
+                // That the controller runs again is not yet that a device in it can be used (27.3-1.1.22).
+                if (p.askAt && p.seen == Rest::on && !p.rule.rests && int(now() - p.askAt) >= 0) { p.askAt = 0; p.meet(); tell(p); }
                 const bool calm = p.rule.rests && p.rule.proven && !p.rule.dead && p.seen == Rest::suspended;
                 if (calm != p.calm) { IOLockLock(rail); p.calm = calm; IOLockUnlock(rail); }
             }
@@ -323,9 +325,9 @@ struct UsbRestDriver {
         IOLockLock(guard);
         int n = snprintf(text, sizeof(text), "v=1 wanted=%u plugs=%x", wanted, shared ? surface6::Shared::read(shared->plugs) : 0);
         for (auto &p : ports)
-            n += snprintf(text + n, sizeof(text) - size_t(n), " port%u=rests:%u,fine:%u,failed:%u,why:%u,step:%u,times:%u,seconds:%u,slowest:%u,state:%u,floor:%x,wishes:%04x,ports:%x", p.which, unsigned(p.rule.rests),
+            n += snprintf(text + n, sizeof(text) - size_t(n), " port%u=rests:%u,fine:%u,failed:%u,why:%u,step:%u,times:%u,seconds:%u,slowest:%u,state:%u,met:%02x,wishes:%04x,ports:%x", p.which, unsigned(p.rule.rests),
                           unsigned(p.rule.proven), unsigned(p.rule.failed), p.why, p.step, p.times, p.seconds + (p.rule.rests ? (now() - p.fell) / 1000 : 0), p.slowest, p.seen,
-                          p.floorRc, p.wishes, p.below);
+                          p.met, p.wishes, p.below);
         const auto &s = supply.step;
         if (shared) (void)supply.slow();
         n += snprintf(text + n, sizeof(text) - size_t(n), " supply=low:%u,fine:%u,failed:%u,why:%u,rc:%u,level:%u,times:%u,seconds:%u,waited:%u,clocks:%x/%x", unsigned(s.low), unsigned(s.proven),
@@ -358,6 +360,21 @@ void UsbRestPort::saw()
     while (auto *o = it ? it->getNextObject() : nullptr)
         if (auto *port = OSDynamicCast(IOService, o); port && port->metaCast("AppleUSBHostPort")) below = below << 4 | (port->getPowerState() & 15);
     OSSafeReleaseNULL(it);
+}
+void UsbRestPort::meet()
+{
+    const unsigned ports = get(4) >> 24;
+    unsigned in = 0, made = 0;
+    for (unsigned i = 0; i < ports && i < 8; ++i) in += get(rest.op(0x400 + 16 * i)) & Rest::connected;
+    auto *it = driver ? driver->getClientIterator() : nullptr;
+    while (auto *o = it ? it->getNextObject() : nullptr) {
+        auto *port = OSDynamicCast(IOService, o);
+        auto *below = port && port->metaCast("AppleUSBHostPort") ? port->getClientIterator() : nullptr;
+        while (auto *d = below ? below->getNextObject() : nullptr) made += d->metaCast("IOUSBHostDevice") != nullptr;
+        OSSafeReleaseNULL(below);
+    }
+    OSSafeReleaseNULL(it);
+    met = in << 4 | (made & 15);
 }
 unsigned UsbRestSupply::low(bool down)
 {

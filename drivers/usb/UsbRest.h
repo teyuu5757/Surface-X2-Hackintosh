@@ -4,8 +4,8 @@
 // whole chip (CX) at its higher point. Off after every start (debug.surface_usb_rest).
 //
 // Who stops the controller: we do, since 27.3-1.1.10. macOS's own driver knows four states (0 off, 1 system asleep, 2 suspended, 3 on) and goes to 2 by itself when nothing is plugged in;
-// on a Mac its empty ports are at 2 or 0 for 99 % of the time (read with ioreg, macOS 27.2). Ours said that 3 is the lowest that it may go to. So it is told that 2 will do, and the two
-// wishes that it has of its own go down with that (UsbWishes.h; without them it stayed at 3, 27.3-1.1.8).
+// on a Mac its empty ports are at 2 or 0 for 99 % of the time (read with ioreg, macOS 27.2). Ours wishes for 3 by itself. So its two wishes go
+// down to 2 and up again (UsbWishes.h), and nothing else of macOS's is used for that: its setPowerFloor() is a lock, and 27.3-1.1.8 to 1.1.22 never gave it back.
 //
 // At 2 it does not halt the controller, as was believed here until 27.3-1.1.9, which then gave up with TURNS [measured]. Read in macOS 27.3's driver: on the way to 2 it only switches seven of
 // its eight event rings off, on the way back to 3 it switches them on, and it looks at neither run nor halted for that; it halts the controller on the way to 1 alone, when the
@@ -31,7 +31,7 @@ struct UsbWhy {
     // TURNS: it did, but the controller did not halt. KEPT: a PHY did not take the word. NOTE: the word could not be written to the disk. DEAD: the controller did not begin again.
     enum : unsigned { Fine, Power, Kind, Busy, Phy, Stays, Turns, Kept, Note, Dead };
 };
-// IO: get(at), set(at, value) in the controller; powered(), its supply and its clock are there; floor(state), the lowest state that macOS's driver may go to, 0 if it was taken;
+// IO: get(at), set(at, value) in the controller; powered(), its supply and its clock are there; wish(state), the state that macOS's driver wishes for, which waits for nothing, 0 if it was told;
 // state(), the one it is in; going(), the one that it has been told to go to last, which is said before macOS's driver does anything for it; hold(on), nobody is
 // told to go anywhere meanwhile; mark(step), true once the word is on the disk, before what the step does; saw(), it is at 2 or will not get there: who wants what
 // is to be kept for the journal now; pause(ms).
@@ -99,7 +99,7 @@ template<class IO> struct UsbRest {
         if (!io.mark(Lower)) return Why::Note;
         rests = true;
         ours = stopped = false;
-        unsigned why = io.floor(suspended) ? unsigned(Why::Stays) : 0;
+        unsigned why = io.wish(suspended) ? unsigned(Why::Stays) : 0;
         for (unsigned i = 0; !why && io.state() != suspended; ++i) {
             if (io.state() < suspended || used()) why = Why::Busy;
             else if (i == 300) why = Why::Stays;
@@ -139,8 +139,8 @@ template<class IO> struct UsbRest {
         }
         stopped = stopped && io.state() >= suspended && !runs();
         io.pause(1);
-        (void)io.floor(on);
-        for (tookMs = 0; tookMs < 1000; tookMs += 5) {
+        (void)io.wish(on);
+        for (tookMs = 0; tookMs < 1500; tookMs += 5) {
             // With the system asleep it is told where to go when that wakes, and goes there then.
             if (io.state() < suspended || (io.state() == on && runs())) { rests = false; (void)io.mark(Done); return Why::Fine; }
             io.pause(5);
