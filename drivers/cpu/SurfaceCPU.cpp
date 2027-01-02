@@ -681,6 +681,7 @@ bool SurfaceCPU::calmly(uint32_t asked, bool busy, unsigned now, bool whole)
     const bool balanced = governor[0].mode == surface6::Shared::Balanced, can = balanced && governed[0] && governed[1];
     const unsigned level = can ? unsigned(__atomic_load_n(&quietWanted, __ATOMIC_RELAXED)) : 0, input = shared ? surface6::Shared::read(shared->inputAt) : 0, before = quiet.who;
     quiet.soon = listening & Idle;
+    quiet.stay = __atomic_load_n(&stayWanted, __ATOMIC_RELAXED);
     const bool touched = input && now - input < quiet.inputFor();
     const unsigned who = quiet.look(level, {touched, asked >> 31 != 0, busy, disk.on, crowded, doing, governor[1].mean}, now, whole);
     for (auto &g : governor) { g.need = level != 0; g.input = touched || disk.hard; }
@@ -1027,6 +1028,8 @@ unsigned SurfaceCPU::govern()
         surface6::QuietNote::add(quiet.who, passed, governor[0].mhz[governor[0].at], governor[1].mhz[governor[1].at]);
         surface6::QuietNote::sets = sets;
         for (unsigned n = 0; n < clusters; ++n) surface6::QuietNote::does(n, governor[n].mean, governor[n].meanAll, behind[n][surface6::BackWork::Behind], behind[n][surface6::BackWork::Utility], governor[n].easy && !governor[n].resting ? passed : 0);
+        static_assert(surface6::QuietNote::filmNos == surface6::CpuGovernor::FilmNos);
+        if (const unsigned n = quiet.who == surface6::CpuQuiet::Little ? 0 : 1; filmWanted) surface6::QuietNote::noFilm(governor[n].filmNo, passed);
         shown = shows;
         power.look(shared);
         unsigned need = 0;
@@ -1053,7 +1056,8 @@ unsigned SurfaceCPU::govern()
             t.together += together[n];
             ++t.samples;
             g.floor = works ? 0 : unsigned(__atomic_load_n(&floorWanted, __ATOMIC_RELAXED));
-            g.film = works ? 0 : unsigned(__atomic_load_n(&filmWanted, __ATOMIC_RELAXED));
+            g.film = unsigned(__atomic_load_n(&filmWanted, __ATOMIC_RELAXED));
+            g.disk = disk.hard;
             g.behind = 0;
             for (unsigned kind = 1; kind < surface6::BackWork::Kinds; ++kind) if (behind[n][kind] >= 10 && asks(kind) > g.behind) g.behind = asks(kind);
             const unsigned is = g.mhz[g.at];
