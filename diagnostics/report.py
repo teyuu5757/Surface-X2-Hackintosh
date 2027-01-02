@@ -81,9 +81,9 @@ FIELDS = {
     "rate": "state why hz start milli back underrun tries at",
     "ratelink": "total begin active route latch atline",
     "still": "result ready off milli cut back sinkbefore sinklong times ms",
+    "panelrest": "wanted now fine broken failed why step times ms slowest trained sink asks rate lanes pattern rounds forgot",
     "follow": "result ready on line two half three atonce plain cut back sink",
     "followuse": "one two half three four slowms cuts cutmost odd late halves rebased changes lead",
-    "panelrest": "wanted now fine broken failed why step times ms slowest trained sink asks rate lanes pattern rounds forgot",
     "vary": "asked unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover",
     "cpu": "state step why scmi offers bin waited at",
     "cpudomain": "n why offers sustained top count left",
@@ -173,7 +173,7 @@ FIELDS = {
 HEX = set(("token attrs sink asks forgot cmderr last scanerr window fault files mmu mhi boot bases id klass buses cap forms cfgstatus confirm enabled config msi bar event code subcode rc cached "
            "items rom patch bid before raised board pci fabric clocks caps mode intr scl pads gpio zones mask known levels gdsc lnk cmd "
            "acpi wrap fw busy pins cfg dfs version txerr rxerr proof reject flags lines general rid portid portcmd votes caplo caphi cc csts "
-           "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake orders powerkind leftkind leftmode rightkind rightmode powerbits leftbits rightbits pinpage states sinkbefore sinklong "
+           "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake orders powerkind leftkind leftmode rightkind rightmode powerbits leftbits rightbits pinpage states sinkbefore sinklong sink "
            "unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover n0 n1 n2 n3 n4 keyid padid").split())
 RAM_REASONS = ("none", "outside-ram", "kernel-overlap", "pool-overlap", "outside-efi-ranges",
                "descriptor-unavailable", "mapping-failed", "final-map-gap", "ineligible-final-type",
@@ -206,7 +206,7 @@ FAN_PROFILE = ("none", "quiet", "balanced", "better", "best")
 STILL_WHY = ("proven", "switched-off", "panel-does-not-follow", "busy", "panel-refused", "not-taken-over", "registers-refused", "not-longer", "does-not-end", "signal-lost", "underrun", "old-rate-lost")
 # drivers/display/FollowProof.h
 FOLLOW_WHY = ("proven", "never-switched-on", "no-long-refresh", "busy", "lines-stand", "not-taken-over", "registers-refused", "wrong-length", "first-step-too-long", "does-not-end",
-              "signal-lost", "underrun", "old-rate-lost", "other-lengths-than-planned", "the-last-try-did-not-come-back", "no-word-on-the-disk")
+              "signal-lost", "underrun", "old-rate-lost", "other-lengths-than-planned")
 # platform/PmicRead.h and drivers/buttons/SurfaceButtons.cpp
 BUTTONS_WHY = ("read", "another-arbiter", "no-peripherals", "bus-busy", "bus-refused", "no-channel", *[None]*10, "no-map", "not-as-expected", "no-device")
 SUPPLY = ("external", "battery", "nearly-empty")

@@ -589,7 +589,6 @@ template<class IO> struct SplitDisplay {
         if (stretched && io.live()) stretch(false);
         stretched=false;
         follow.lost();
-        follow.on=false;        // whoever has the engine next begins anew
         if (!valid || !io.live()) return false;
         unsigned addr=active ? first+(active-1)*panelBytes:boot;
         for (unsigned i=0;i<2;i++) {

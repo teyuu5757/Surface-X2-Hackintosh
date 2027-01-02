@@ -77,10 +77,6 @@ class AdrenoTests(unittest.TestCase):
         self.assertIn("rate->followReady && __atomic_load_n(&followWanted", source)
         rate = (ROOT / "drivers/display/RateDriver.h").read_text()
         self.assertEqual(rate.count("followReady = !ask.result;"), 1)
-        proof = rate[rate.index("    void proveFollow()\n"):rate.index("    void tellSystem()\n")]
-        self.assertLess(proof.index('DataNote::write(followNote, "trying")'), proof.index("host.proveFollow(who)"))     # a word on the disk first
-        self.assertEqual(rate.count("proveFollow();"), 1)
-        self.assertIn("m7::FollowWhy::Off && __atomic_load_n(host.followWanted, __ATOMIC_ACQUIRE) && host.shown(host.who)) proveFollow();", rate)
         self.assertEqual(rate.count("followReady = "), 3)       # at the start, by the proof, and when the signal is lost
 
     def test_rate_change(self):

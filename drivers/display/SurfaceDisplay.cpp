@@ -868,7 +868,8 @@ unsigned SurfaceDisplay::proveFollow()
 {
     auto &d = engine.display;
     if (!rate->rest.ready) return m7::FollowWhy::Still;
-    if ((panelRest && panelRest->resting()) || hz != 120 || !displayOn || d.follow.on || transfers.nativePending() || scan.pending || d.queued || d.pending) return m7::FollowWhy::Busy;
+    if (panelRest && panelRest->resting()) return m7::FollowWhy::Busy;
+    if (hz != 120 || !displayOn || d.follow.on || transfers.nativePending() || scan.pending || d.queued || d.pending) return m7::FollowWhy::Busy;
     if (d.stretched) d.stretch(false);
     return rate->proof.prove(*rate, rate->rate);
 }
@@ -893,7 +894,7 @@ bool SurfaceDisplay::follow(bool usable, unsigned nowMs)
         IOLog("Surface display: the refresh follows no more in this start (%u)\n", why);
     };
     rate->following = &f;
-    const bool wanted = usable && !(panelRest && panelRest->resting()) && endTimer && hz == 120 && rate->followReady && __atomic_load_n(&followWanted, __ATOMIC_ACQUIRE) && pace && pace->clock.period;
+    const bool wanted = usable && endTimer && hz == 120 && rate->followReady && __atomic_load_n(&followWanted, __ATOMIC_ACQUIRE) && pace && pace->clock.period;
     if (wanted && !f.on) {
         if (d.stretched) d.stretch(false);
         f.begin(pace->clock.period, f.most ? f.most : unsigned(Follow::top), d.get(d.frame));
@@ -921,7 +922,8 @@ void SurfaceDisplay::rest()
     if (!rate || !rate->rest.ready) return;
     __atomic_store_n(&stillReady, 1u, __ATOMIC_RELAXED);
     auto &d = engine.display;
-    const bool usable = displayOn && scan.ready && !scan.out && !pumping && m7::Broker::read(transfers.dpu.enabled);
+    const bool usable = displayOn && scan.ready && !scan.out && !pumping && m7::Broker::read(transfers.dpu.enabled) &&
+        !(panelRest && panelRest->resting());       // a panel that has not come back yet (PanelRest.h)
     if (follow(usable, surface6::uptimeMs())) { __atomic_store_n(&stillNow, unsigned(d.stretched), __ATOMIC_RELAXED); return; }
     const bool may = usable && !scan.pending && !transfers.nativePending();
     rate->rest.off = __atomic_load_n(&stillOff, __ATOMIC_RELAXED);

@@ -270,6 +270,13 @@ void SurfaceJournal::status()
         if (s>>31&1) journal.line("Surface M61 still result=%u ready=%u off=%u milli=%u cut=%u back=%u sinkbefore=%x sinklong=%x times=%u ms=%u\n",
                      unsigned(s&255),unsigned(s>>8&1),unsigned(s>>9&1),unsigned(s>>32),unsigned(cut),unsigned(cut>>32),unsigned(sink),unsigned(sink>>32),
                      unsigned(use),unsigned(use>>32));
+        // 27.3-1.1.7, drivers/display/PanelRestDriver.h: only once somebody has turned it on.
+        const uint64_t r=surface6::numberResource("SurfacePanelRestState"),rt=surface6::numberResource("SurfacePanelRestTime");
+        const uint64_t rl=surface6::numberResource("SurfacePanelRestLink"),rr=surface6::numberResource("SurfacePanelRestRate");
+        if (r>>31&1) journal.line("Surface M61 panelrest wanted=%u now=%u fine=%u broken=%u failed=%u why=%u step=%u times=%u ms=%u slowest=%u trained=%u sink=%x asks=%x rate=%u lanes=%u pattern=%u rounds=%u forgot=%x\n",
+                     unsigned(r&15),unsigned(r>>4&15),unsigned(r>>10&3),unsigned(r>>8&1),unsigned(r>>9&1),unsigned(r>>16&255),unsigned(r>>24&127),
+                     unsigned(r>>32),unsigned(rt),unsigned(rt>>32),unsigned(rl),unsigned(rl>>32),unsigned(rr>>32&65535),unsigned(rr&65535),unsigned(rr>>16&255),
+                     unsigned(rr>>24&7),unsigned(rr>>48),unsigned(rr>>27&31));
         // drivers/display/PanelFollow.h, FollowProof.h: only after somebody has switched it on.
         const auto follow=[](const char *name) {return surface6::numberResource(name);};
         if (const uint64_t f=follow("SurfaceFollowState"); f>>31&1) {
@@ -283,13 +290,6 @@ void SurfaceJournal::status()
                          unsigned(u[0]),unsigned(u[0]>>32),unsigned(u[1]),unsigned(u[1]>>32),unsigned(u[2]),unsigned(u[2]>>32),unsigned(u[3]),unsigned(u[3]>>32),
                          unsigned(u[4]),unsigned(u[4]>>32),unsigned(u[5]),unsigned(u[5]>>32),unsigned(u[6]),unsigned(u[6]>>32));
         }
-        // 27.3-1.1.7, drivers/display/PanelRestDriver.h: only once somebody has turned it on.
-        const uint64_t r=surface6::numberResource("SurfacePanelRestState"),rt=surface6::numberResource("SurfacePanelRestTime");
-        const uint64_t rl=surface6::numberResource("SurfacePanelRestLink"),rr=surface6::numberResource("SurfacePanelRestRate");
-        if (r>>31&1) journal.line("Surface M61 panelrest wanted=%u now=%u fine=%u broken=%u failed=%u why=%u step=%u times=%u ms=%u slowest=%u trained=%u sink=%x asks=%x rate=%u lanes=%u pattern=%u rounds=%u forgot=%x\n",
-                     unsigned(r&15),unsigned(r>>4&15),unsigned(r>>10&3),unsigned(r>>8&1),unsigned(r>>9&1),unsigned(r>>16&255),unsigned(r>>24&127),
-                     unsigned(r>>32),unsigned(rt),unsigned(rt>>32),unsigned(rl),unsigned(rl>>32),unsigned(rr>>32&65535),unsigned(rr&65535),unsigned(rr>>16&255),
-                     unsigned(rr>>24&7),unsigned(rr>>48),unsigned(rr>>27&31));
         journal.line("Surface M61 ratelink total=%u begin=%u active=%u route=%u latch=%u atline=%u\n",
                      unsigned(link),unsigned(link>>32),unsigned(route),unsigned(route>>32),unsigned(latch),unsigned(latch>>32));
     }

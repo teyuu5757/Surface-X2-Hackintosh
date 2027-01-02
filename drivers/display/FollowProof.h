@@ -11,8 +11,7 @@ namespace m7 {
 struct FollowWhy {
     // LINE: the lines do not go on. LATCH, KEPT: the new length was not taken. LENGTH: a refresh was not as long as it should be; PLAIN: one of the first step.
     // CUT: one was not ended when its step came. LOST, DRY, BACK: as in PanelStill.h. ODD: too many were of another length than planned, while it was in use.
-    // NOTED: the last start with this version ended while it was proven or in its first minute of use (RateDriver.h). NODISK: that could not be written down.
-    enum : unsigned { Fine, Off, Still, Busy, Line, Latch, Kept, Length, Plain, Cut, Lost, Dry, Back, Odd, Noted, NoDisk };
+    enum : unsigned { Fine, Off, Still, Busy, Line, Latch, Kept, Length, Plain, Cut, Lost, Dry, Back, Odd };
 };
 template<class IO> struct FollowProof {
     using Rate = PanelRate<IO>;
