@@ -231,7 +231,7 @@ struct Device {
         else if (status || alone) {if (rings.failed()) saveRings(Unproven);}
         else if (rings.started()) saveRings(Climbed);
     }
-    // The GPU's interrupt (LineTrial.h): GIC_SPI 300 in glymur.dtsi, 332 in this machine's DSDT, which is compared before the GPU is started
+    // The GPU's interrupt (LineTrial.h): GIC_SPI 300 in glymur.dtsi, 332 in the DSDT (read in the published sample of a sister machine), which is compared before the GPU is started
     // (GpuBoot.h). The distributor's place is that of its MADT (kernel/surface_adt.py). To switch a line off takes one word there, ICENABLER.
     static constexpr const char *lineNote="surface-gpuline-" SURFACE_VERSION ".txt";
     static constexpr uint64_t distributor=0x17000000;

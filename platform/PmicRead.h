@@ -4,7 +4,7 @@
 // 27.3-0.1.1 read the record of resets like this (PowerLog.h, where this comes from), the buttons use the same way.
 //
 // Read as specifications, nothing copied: Linux's drivers/spmi/spmi-pmic-arb.c (arbiter version 8). The addresses are those of
-// glymur.dtsi (arbiter@c400000), and the Surface's own table (DSDT, device SPMI) gives Windows the same: 0x0c400000, 9 MiB.
+// glymur.dtsi (arbiter@c400000), and the table of a sister machine (DSDT, a published sample, device SPMI) gives Windows the same: 0x0c400000, 9 MiB.
 //
 // The only writes are the read commands to the observer channels of the application processors (EE 0). Every page of a chip has a channel
 // of its own, so two drivers that read different pages do not disturb each other.

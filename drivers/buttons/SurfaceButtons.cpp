@@ -80,7 +80,7 @@ struct LookBus : StillBus {
     }
 };
 // sysctl debug.surface_buttons_pace (PaceSwitch.h), 0 or 1. And what the chips have set for an interrupt of the three buttons, from the same reads: eight registers each from 0x10 on,
-// the state, the kind, high, low | cleared, switched on, switched off, latched (Linux's spmi-pmic-arb.c, QPNPINT_REG). The chips' lines would be 778 and 780 (this machine's DSDT, device PM01;
+// the state, the kind, high, low | cleared, switched on, switched off, latched (Linux's spmi-pmic-arb.c, QPNPINT_REG). The chips' lines would be 778 and 780 (the DSDT of a sister machine, a published sample, device PM01;
 // pdc 1 and 3 in glymur.dtsi), but to have one a chip has to be written to, which nobody here does.
 int buttonsPace(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
