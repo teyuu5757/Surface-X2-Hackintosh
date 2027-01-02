@@ -227,7 +227,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/touch/i2c-hid", "include/IOKit/hid/IOHIDPrivateKeys.h geni-i2c.c geni-i2c.h "
             "hid-rdesc.c hid-rdesc.h i2c-hid.c i2c-hid.h touch-native.h")
         add("drivers/wifi", "SurfaceRadio.cpp Radio.h WifiBoot.h WifiRange.h WifiBoard.h WifiSmmu.h WifiPrivate.h WifiMhi.h MhiPort.h "
-            "WifiTrace.h WifiScanBridge.h WifiNotice.h WifiCountry.h WifiLink.h WifiScanCacheNotify.h build-ath12k-objs.py ath12k_awdl_restart.py surface_mhi.py surface_mhi_port.h "
+            "WifiTrace.h WifiScanBridge.h RadioRest.h WifiNotice.h WifiCountry.h WifiLink.h WifiScanCacheNotify.h build-ath12k-objs.py ath12k_awdl_restart.py surface_mhi.py surface_mhi_port.h "
             "X1EWifi.cpp X1EApple80211.cpp X1EWifiAwdl.cpp X1EWifiAwdl.h WifiScan.h WifiScanPolicy.h WifiScanResult.h "
             "patches/Ath12kWifi-x1e-overlay.patch patches/Ath12kWifi-awdl-ba-deadline.patch "
             "patches/Ath12kWifi-awdl-ba-session.patch")
@@ -242,7 +242,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         if firmware:
             result.update(firmware)
             for folder, listed in (("platform/acpi", "AdrenoProbe.h"),
-                                   ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuScale.h "
+                                   ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuScale.h GpuEase.h "
                                     "GpuLadder.h RingTrial.h LineTrial.h GpuRegisters.h ScanStore.h SurfaceGPU.cpp SurfaceGPU.h Broker.h FrameClient.h firmware.py"),
                                    ("drivers/gpu/turnip", "SurfaceTurnip.cpp SurfaceTurnip.h RingChecks.h X285Lists.h kernel_objects.py"),
                                    ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h PanelStill.h PanelFollow.h FollowProof.h RateDriver.h ScreenHead.h ScreenPipe.h")):

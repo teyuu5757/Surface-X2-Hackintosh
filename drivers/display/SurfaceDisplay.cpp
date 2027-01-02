@@ -1019,6 +1019,8 @@ IOReturn SurfaceDisplay::do_power_state_change_gated()
 #endif
     if (enabled != displayOn) {
         displayOn = enabled;
+        // The first thing of all, and nobody is waited for: the Wi-Fi driver sees it with its next look.
+        if (auto *s = __atomic_load_n(&surface6::shared, __ATOMIC_ACQUIRE); s && enabled) surface6::Shared::store(s->litAt, surface6::uptimeMs() | 1);
         at<uint32_t>(this, kPowered) = enabled;
 #ifdef SURFACE_M7
         if (enabled) surface6::milestone("SurfaceAtLit");
