@@ -42,7 +42,7 @@ class Rest(unittest.TestCase):
         trial = code("drivers/usb4/Usb4Trial.h")
         self.assertIn("bool resting = false", host)
         self.assertIn("unsigned wanted = 0;", driver)
-        self.assertIn("static constexpr unsigned atStart = 0;", driver)           # until a plug has been seen by hand
+        self.assertIn("static constexpr unsigned atStart = 1;", driver)
         order(driver, "static void begin(", "Rule::early", "&told, __ATOMIC_ACQUIRE", "choose(atStart)", "thread_terminate")
         order(driver, "if (on && !startsFromDisk())", "note(p.which, old, false)", "kernel_thread_start(run", "&wanted, on, __ATOMIC_RELEASE")
         order(host, "void SurfaceHost::service(", "&controller.resting", "UsbRestDriver::wait(controller)",
