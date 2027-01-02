@@ -16,7 +16,7 @@ COLLECTION = ROOT / "build/surface-m5/26C60/storage-urs1-sam/m5.kc"
 def host(source, *args, include=HERE):
     with tempfile.TemporaryDirectory() as directory:
         binary = Path(directory) / "host"
-        subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-private-field", "-fsanitize=address,undefined",
+        subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-private-field", "-fsanitize=address,undefined",
                         "-fno-sanitize-recover=all", "-I", str(include), "-x", "c++", str(source), "-o", str(binary)], check=True)
         return subprocess.run([str(binary), *args], check=True, stdout=subprocess.PIPE, text=True).stdout
 
