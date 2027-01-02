@@ -9,10 +9,13 @@
 // sense, and on each cluster three levels are set, read back and measured on the
 // cores. A cluster where one does not fit gets the level of the boot back and is
 // left alone. The step is on the disk before it is taken, "ok" once the clocks
-// have been governed for a minute; a start that finds another word leaves the power
-// processor alone (as RateDriver.h does for 120 Hz). surface-cpu=0 does too. The
-// second cluster's way (Scmi.h, FastChannel) has a word of its own: a start that
-// finds "fast" governs the first cluster only, and leaves "nofast" for the next.
+// have been governed for a minute, or if the system goes down in order before that
+// (27.3-1.1.5, TrialNote.h). A start that finds another word knows that the last
+// one broke off there. It tries once more, with a 2 behind its words, for what ends
+// a machine in its first minute need not be this (27.3-1.1.4 found a restart). If it
+// breaks off again, the power processor is left alone for good, and with "fast2",
+// which is the second cluster's way (Scmi.h, FastChannel), that cluster only:
+// "nofast". surface-cpu=0 leaves all of it alone, too.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/IOService.h>
@@ -24,6 +27,7 @@
 #include "../../platform/DataNote.h"
 #include "../../platform/Evidence.h"
 #include "../../platform/Timeline.h"
+#include "../../platform/TrialNote.h"
 #include "../../platform/Version.h"
 #include "../../platform/Window.h"
 #include "CorePick.h"
@@ -81,6 +85,7 @@ private:
     struct Tally { unsigned busy, together, samples, ms[4]; };
     static void measure(void *);
     bool mark(const char *step);
+    bool dare(const char *step);
     unsigned ask(Scmi::Ask what, const uint32_t *send, unsigned n);
     unsigned current(unsigned n);
     unsigned set(unsigned n, unsigned place);
@@ -114,7 +119,8 @@ private:
     Channel io{};
     surface6::Window second{};              // the second cluster's mailbox
     surface6::FastChannel channel{};
-    bool direct[clusters], governed[clusters], known, noFast;
+    bool direct[clusters], governed[clusters], known, noFast, again;      // AGAIN: the last start broke off in a step, for the first time
+    surface6::TrialNoteOf<surface6::DataNote> trial{};
     Scmi::Answer answer{};
     surface6::CpuDomain of[clusters]{};
     surface6::CpuGovernor governor[clusters]{};
@@ -213,7 +219,15 @@ uint32_t SurfaceCPU::nap(unsigned ms)
 bool SurfaceCPU::mark(const char *name)
 {
     ++step;
-    return !surface6::DataNote::write(note, name);
+    return !trial.put(name);
+}
+
+// A step that may end the machine, by its word of the first or of the second time.
+bool SurfaceCPU::dare(const char *name)
+{
+    char word[surface6::DataNote::size + 1];
+    snprintf(word, sizeof(word), "%s%s", name, again ? "2" : "");
+    return mark(word);
 }
 
 void SurfaceCPU::features()
@@ -639,10 +653,13 @@ void SurfaceCPU::run()
     }
     features();
     char word[surface6::DataNote::size + 1];
+    trial.begin(note);
     const int err = surface6::DataNote::read(note, word);
     known = !err && !strncmp(word, "ok", 2);
-    // The last start has got through all but the second cluster's way.
-    noFast = !err && (!strncmp(word, "fast", 4) || !strncmp(word, "nofast", 6));
+    // Broken off once: once more.
+    again = !err && (!strncmp(word, "ask ", 4) || !strncmp(word, "set ", 4) || !strncmp(word, "fast ", 5));
+    // The last start has got through all but the second cluster's way, for the second time.
+    noFast = !err && (!strncmp(word, "fast2", 5) || !strncmp(word, "nofast", 6));
     if (noFast) { mark("nofast"); step = 0; known = true; }
     uint64_t hz;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
@@ -653,10 +670,10 @@ void SurfaceCPU::run()
     governor[0].at = governor[1].at = ~0u;
     if (!clock()) return tell(Stopped, NoCore);
     // The first letter says where the last start ended.
-    if (!known && err != ENOENT) return tell(Skipped, err ? 0 : unsigned(uint8_t(word[0])));
+    if (!known && !again && err != ENOENT) return tell(Skipped, err ? 0 : unsigned(uint8_t(word[0])));
     for (unsigned i = 0; i < cores; ++i)
         if (count != cores || work[i].place >> 16 != i * clusters / cores) return tell(Stopped, BadPlace);
-    if (!known && !mark("ask")) return tell(NoVolume, 1);
+    if (!known && !dare("ask")) return tell(NoVolume, 1);
     fuse();
     pick.begin();
     const bool faster = memory.begin();
@@ -677,12 +694,12 @@ void SurfaceCPU::run()
         heat[n].tm.open(surface6::Tsens::tmOf(2 * n), 0x1000);
         heat[n].rom.open(surface6::Tsens::srotOf(2 * n), 0x1000);
     }
-    if (!known && !mark("set")) return tell(NoVolume, 2);
+    if (!known && !dare("set")) return tell(NoVolume, 2);
     unsigned why = 0;
     limits(0);
     governed[0] = !(why = prove(0));
     if (!noFast && fast(1)) {
-        if (!known && !mark("fast")) return tell(NoVolume, 3);
+        if (!known && !dare("fast")) return tell(NoVolume, 3);
         if (second.open(surface6::FastChannel::second, 0x1000, true)) {
             direct[1] = true;
             const unsigned no = prove(1);
@@ -690,7 +707,7 @@ void SurfaceCPU::run()
             if (no) why = no;
         }
     }
-    log.line("Surface M61 cpuruns first=%u second=%u nofast=%u why=%u\n", governed[0], governed[1], noFast, why);
+    log.line("Surface M61 cpuruns first=%u second=%u nofast=%u why=%u again=%u\n", governed[0], governed[1], noFast, why, again);
     unsigned share = 1;
     (void)PE_parse_boot_argn("surface_cpu_cache", &share, sizeof(share));
     cache.begin<surface6::DataNote>(log, cacheNote, share);
@@ -698,7 +715,10 @@ void SurfaceCPU::run()
     if (!cache.why && getPMRootDomain()) (void)registerSleepWakeInterest(&SurfaceCPU::woken, this, nullptr);
     if (governed[0] || governed[1]) {
         tell(Governs, 0);
+        // The checks are passed. What REMEMBER writes after a minute is also right for a system that goes down in order before.
+        if (!known) trial.expect("ok");
         why = govern();
+        trial.expect(nullptr);
         surface6::HeatNote::say(-1);        // nobody looks any more
         for (unsigned n = 0; n < clusters; ++n) surface6::ClockNote::say(n, 0, 0);
         __atomic_store_n(&surface_clock_slow, 0u, __ATOMIC_RELEASE);

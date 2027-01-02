@@ -90,7 +90,7 @@ static void film(uint64_t us, bool disk)
     surface6::board.frames = unsigned(us / 10000);
     if (disk) surface6::board.disk = unsigned(us / 100);
 }
-static void run(Machine::Case what, const char *before, unsigned seconds, void (*look)())
+static void run(Machine::Case what, const char *before, unsigned seconds, void (*look)(), bool orderly = false)
 {
     hw = Machine();
     hw.what = what;
@@ -101,7 +101,7 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
     surface6::board = {};
     surface6::PlatformClient::size = surface6::PlatformClient::looks = 0;
     surface6::PlatformClient::state = 2;
-    hears = nullptr;
+    hears = ends = nullptr;
     surface6::HeatNote::now = -1;
     for (unsigned n = 0; n < 2; ++n) surface6::ClockNote::say(n, 0, 0);
     if (what == Machine::OnBattery) surface6::board.power(false, 60, 9000, 1);
@@ -111,6 +111,15 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
     new (cpu) SurfaceCPU();
     workBase = cpu->work;
     try { cpu->run(); hw.trail += "end"; } catch (Done) {}
+    if (orderly) {
+        // As reboot_kernel() does it, and the notices that come after the volumes are gone.
+        const std::string word = hw.file;
+        for (const UInt32 m : {UInt32(kIOMessageSystemWillSleep), UInt32(kIOMessageSystemHasPoweredOn)}) assert(!ends(ender, nullptr, m, nullptr, nullptr, 0));
+        assert(hw.file == word);
+        assert(!ends(ender, nullptr, kIOMessageSystemPagingOff, nullptr, nullptr, 0));
+        const std::string trail = hw.trail;
+        assert(!ends(ender, nullptr, kIOMessageSystemPagingOff, nullptr, nullptr, 0) && !ends(ender, nullptr, kIOMessageSystemWillRestart, nullptr, nullptr, 0) && hw.trail == trail);
+    }
     look();
     free(cpu);
 }
@@ -181,14 +190,27 @@ int main(int argc, char **)
     // The second cluster stays where it is, or its way is another: the first alone is governed.
     run(M::FastDeaf, nullptr, 80, [] { assert(SAYS("cpuruns first=1 second=0 nofast=0 why=17") && SAYS("cpu state=6") && hw.level[1] == 13 && hw.mhz(0) < 1200 && hw.trail == "ask set fast ok "); });
     run(M::NoFast, nullptr, 80, [] { assert(SAYS("cpuruns first=1 second=0 nofast=0 why=0") && SAYS("cpu state=6") && !surface6::Told::turns && !hw.rungs && hw.trail == "ask set ok "); });
-    // The last start ended there: not again, neither now nor later, and the first cluster is governed.
-    for (const char *w : {"fast", "nofast"})
-        run(M::Good, w, 80, [] { assert(SAYS("cpuruns first=1 second=0 nofast=1") && SAYS("cpu state=6") && !hw.rungs && hw.trail == "nofast " && hw.mhz(0) < 1200); });
+    // 27.3-1.1.5. A restart in order less than a minute after the first start, as 27.3-1.1.4 had it: the checks were passed, and the next start finds "ok".
+    run(M::Good, nullptr, 20, [] { assert(hw.trail == "ask set fast ok " && hw.file == "ok" && SAYS("cpu state=6") && SAYS("cpuruns first=1 second=1 nofast=0 why=0 again=0")); }, true);
+    // The machine dies there instead: the word stays.
+    run(M::Good, nullptr, 20, [] { assert(hw.trail == "ask set fast " && hw.file == "fast" && SAYS("cpu state=6")); });
+    // The next start tries once more, whichever step it was, and after a minute, or a restart in order, all is well for good.
+    for (const char *w : {"ask", "set", "fast"}) for (const bool inOrder : {false, true})
+        run(M::Good, w, inOrder ? 20 : 80, [] { assert(hw.trail == "ask2 set2 fast2 ok " && SAYS("cpuruns first=1 second=1 nofast=0 why=0 again=1") && SAYS("cpu state=6")); }, inOrder);
+    // It dies there a second time: the word says so,
+    run(M::Good, "fast", 20, [] { assert(hw.trail == "ask2 set2 fast2 " && hw.file == "fast2"); });
+    // Restarted in order while the checks are still going on, or after the clocks were given up: nothing is excused.
+    for (const unsigned early : {0u, 1u}) run(M::Good, nullptr, early, [] { assert(hw.trail.find("ok") == std::string::npos || SAYS("cpuruns first=1")); }, true);
+    run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=5") && hw.trail == "ask set fast end" && hw.file == "fast"); }, true);
+    run(M::FastDeaf, nullptr, 20, [] { assert(SAYS("cpuruns first=1 second=0 nofast=0 why=17") && hw.trail == "ask set fast ok "); }, true);
+    // and from then on, now and later, only the first cluster is governed. A restart in order does not change that.
+    for (const char *w : {"fast2", "nofast"}) for (const bool inOrder : {false, true})
+        run(M::Good, w, 80, [] { assert(SAYS("cpuruns first=1 second=0 nofast=1 why=0 again=0") && SAYS("cpu state=6") && !hw.rungs && hw.trail == "nofast " && hw.mhz(0) < 1200); }, inOrder);
     // What 27.3-0.0.3 got: an answer, but no table. No level is set.
     run(M::NoTable, nullptr, 80, [] { assert(SAYS("cpu state=5 step=1 why=16") && !hw.sets && hw.level[0] == 16 && hw.trail == "ask ok end"); });
-    // The last start ended in the middle: the power processor hears nothing.
-    run(M::Good, "ask", 80, [] { assert(SAYS("cpu state=2 step=0 why=97") && !hw.rings && SAYS("cpuclock round=1")); });
-    run(M::Good, "set", 80, [] { assert(SAYS("cpu state=2 step=0 why=115") && !hw.rings); });
+    // The second time ended in the middle, too: the power processor hears nothing.
+    run(M::Good, "ask2", 80, [] { assert(SAYS("cpu state=2 step=0 why=97") && !hw.rings && SAYS("cpuclock round=1")); });
+    run(M::Good, "set2", 80, [] { assert(SAYS("cpu state=2 step=0 why=115") && !hw.rings); });
     // It falls silent within the first minute: the next start leaves it alone.
     run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=6") && SAYS("cpu state=5") && hw.trail == "ask set fast end" && surface6::HeatNote::now == -1 && !surface6::ClockNote::mhz[0] && !surface6::ClockNote::cap[1]); });
     // A limit that somebody has left: raised, and the clocks follow.

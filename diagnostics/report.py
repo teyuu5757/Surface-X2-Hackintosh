@@ -89,7 +89,7 @@ FIELDS = {
     "cputrial": "n place want back slow fast why",
     "cpufast": "n why status count w0 w1 w2 w3 w4 w5 w6 w7 w8 w9",
     "cpuaccount": "core rest wall",
-    "cpuruns": "first second nofast why",
+    "cpuruns": "first second nofast why again",
     "cpucache": "why size state",
     "cpucachewake": "why size state lost",
     "cpumode": "at now rests first second fails",
@@ -244,6 +244,8 @@ def decode(message):
         keys.remove("watch")        # up to 27.3-0.5.5
     if tag == "cputime" and len(items) == len(keys)-1:
         keys.remove("together")     # up to 27.3-0.9.7
+    if tag == "cpuruns" and len(items) == len(keys)-1:
+        keys.remove("again")        # up to 27.3-1.1.4
     if tag == "cpugov" and len(items) == len(keys)-1:
         keys.remove("quick")        # up to 27.3-0.10.15
     if tag == "buttons" and len(items) == len(keys)-1:
