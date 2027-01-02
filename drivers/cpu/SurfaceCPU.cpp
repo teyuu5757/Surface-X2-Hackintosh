@@ -552,7 +552,7 @@ unsigned SurfaceCPU::govern()
     for (bool eager = false;;) {
         const bool rest = frames.last == 0 || uptimeMs() - frames.last > 1000;
         watch();
-        const uint32_t asked = nap(!eager && rest && tally[0].samples && busy[0] < 20 && busy[1] < 20 ? 20 : 8);
+        const uint32_t asked = nap(!eager && rest && tally[0].samples && busy[0] < 20 && busy[1] < 20 ? surface6::Shared::pace(shared, 20, 100) : 8);
         eager = false;
         for (unsigned n = 0; n < clusters; ++n) {
             auto &g = governor[n];

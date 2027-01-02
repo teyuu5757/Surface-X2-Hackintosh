@@ -296,6 +296,7 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
     unsigned hz = 60;
     bool pumping = false;
     bool displayOn = false;
+    bool seldom = false;            // the beat is a slow one, for the display is dark (platform/DarkSwitch.h)
     unsigned ticks = 0;
 #ifdef SURFACE_M7
     void stop(IOService *) override;
@@ -1034,6 +1035,8 @@ IOReturn SurfaceDisplay::do_power_state_change_gated()
 #ifdef SURFACE_M7
         if (!enabled && panelRest) panelRest->turn(true);
 #endif
+        // The beat as it was, from now on.
+        if (enabled && seldom && timer) { seldom = false; timer->setTimeoutUS(1); }
     }
     return kIOReturnSuccess;
 }
@@ -1088,6 +1091,10 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
         // For whoever asks how long a picture has (GpuEase.h). Also with a refresh that varies: this is the beat of the system, not the panel's next refresh.
         if (pace) pace->clock.edge = left ? self->transfers.trace.stamp() + left : 0;
     }
+#endif
+    self->seldom = !self->displayOn && surface6::Shared::pace(__atomic_load_n(&surface6::shared, __ATOMIC_ACQUIRE), 0, 1);
+    if (self->seldom) next = 100000;
+#ifdef SURFACE_M7
     if (pace) pace->tickAt = self->transfers.trace.stamp() + next;
 #endif
     if (source == self->timer) source->setTimeoutUS(next);

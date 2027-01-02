@@ -166,6 +166,8 @@ struct Device {
     }
     // In its turn with the sound and the NPU, whose messages go into the same box (27.3-0.9.54).
     static surface6::Shared *others() {return __atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE);}
+    // The rest of a GPU that has nothing to do, while the display is dark (platform/DarkSwitch.h).
+    static unsigned darker(unsigned ms) {return surface6::Shared::pace(others(),ms,100);}
     static unsigned tellAlways(surface6::Aoss &aoss,const char *text) {
         static unsigned own;
         auto *const all=others();

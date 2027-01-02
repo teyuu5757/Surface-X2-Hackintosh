@@ -345,6 +345,7 @@ struct Bus {
     unsigned tunes=0, voted=~0u, vote=0;
     int cooled=-1;
     void turnipNote() {}
+    static unsigned darker(unsigned ms) {return ms;}
     template<class T> void turnipTune(T &t) {
         assert(turnip::running() && cooled<0 && !pool.released);
         ++tunes;
