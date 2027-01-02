@@ -33,7 +33,7 @@ static const uint32_t window = M5_PORT == 2 ? 0x4000 : 0x8000;
 #if M5_PORT == 3
 #include "Stream.h"
 #include "Resume.h"
-#include "../../platform/QuietPace.h"
+#include "UsbPace.h"
 
 struct SurfaceMMIO {
     volatile unsigned *p = nullptr;
@@ -76,12 +76,15 @@ struct SurfaceController {
     bool enumerated = false;
     bool stopPolling = false;
     bool resting = false;           // UsbRestDriver.h
+    surface6::UsbPace pace;
+    const void *apple = nullptr;    // macOS's driver on it, only to be compared with
 #endif
 };
 
 static SurfaceController bootController;
 #if M5_PORT == 3
 static SurfaceController inputController;
+static SurfaceController *const controllers[] = {&bootController, &inputController};
 #endif
 
 #if M5_PORT >= 2
@@ -144,6 +147,23 @@ public:
     uint32_t XHCI_DESIRED_POWER() override { return 3; }
 #if M5_PORT == 3
     IOReturn setPowerState(unsigned long, IOService *) override;        // UsbRestDriver.h
+    bool start(IOService *host) override
+    {
+        for (auto *c : controllers) {
+            if (__atomic_load_n(&c->active, __ATOMIC_ACQUIRE) == host) __atomic_store_n(&c->apple, this, __ATOMIC_RELEASE);
+            else if (__atomic_load_n(&c->apple, __ATOMIC_ACQUIRE) == this) __atomic_store_n(&c->apple, nullptr, __ATOMIC_RELEASE);      // one that is gone had the same place
+        }
+        return AppleUSBXHCI::start(host);
+    }
+    // ringDoorbell(unsigned, unsigned), slot 398: macOS has given the controller something to do (UsbPace.h). It may come from an interrupt, or with a spin lock held. The result is as wide as
+    // it can be, so that whatever the original gives back goes on unchanged.
+    unsigned long long opaque398_101095(unsigned slot, unsigned target) override
+    {
+        const auto result = AppleUSBXHCI::opaque398_101095(slot, target);
+        for (auto *c : controllers)
+            if (__atomic_load_n(&c->apple, __ATOMIC_ACQUIRE) == this && c->pace.bell(slot, target)) thread_wakeup(reinterpret_cast<event_t>(&c->pace));
+        return result;
+    }
     // Both of the wishes that a driver has for itself (UsbWishes.h). The second call is for the driver's own class only.
     void wish(unsigned long to) { (void)changePowerStateTo(to); (void)changePowerStateToPriv(to); }
 #endif
@@ -170,6 +190,10 @@ public:
 };
 OSDefineMetaClassAndStructors(SurfaceXHCI, AppleUSBXHCI)
 static_assert(sizeof(SurfaceXHCI) == sizeof(AppleUSBXHCI), "unexpected controller size");
+#if M5_PORT == 3
+// Calls through the object's table are signed with a figure made of the method's name. The number in the made-up name is chosen so that it is the one of ringDoorbell.
+static_assert(__builtin_ptrauth_string_discriminator("_ZN12AppleUSBXHCI16opaque398_101095Ejj") == 0x0ed5, "the doorbell's name does not sign for its slot");
+#endif
 #endif
 
 static volatile uint32_t *mapRegisters(uint64_t pa, unsigned n)
@@ -587,6 +611,18 @@ IOReturn SurfaceXHCI::setPowerState(unsigned long to, IOService *device)
     return AppleUSBXHCI::setPowerState(to, device);
 }
 #endif
+#if M5_PORT == 3
+static unsigned quietLooks = 1;             // debug.surface_usb_pace
+// What UsbPace.h needs of the kernel.
+struct PaceThread {
+    surface6::UsbPace &event;
+    void pause() { IOSleep(1); }
+    void arm(unsigned ms) { assert_wait_timeout(reinterpret_cast<event_t>(&event), THREAD_UNINT, ms, NSEC_PER_MSEC); }
+    void cancel() { clear_wait(current_thread(), THREAD_AWAKENED); }
+    bool block() { return thread_block(THREAD_CONTINUE_NULL) == THREAD_TIMED_OUT; }
+    uint32_t us() { return uint32_t(uptimeNs() / 1000); }
+};
+#endif
 void SurfaceHost::service(void *object, wait_result_t)
 {
     auto *self = static_cast<SurfaceHost *>(object);
@@ -599,6 +635,8 @@ void SurfaceHost::service(void *object, wait_result_t)
 #endif
     for (;;) {
 #if M5_PORT == 3
+        unsigned came = 0;
+        bool wakes = false;
         if (__atomic_load_n(&controller.stopPolling, __ATOMIC_ACQUIRE)) {
             self->release();
             thread_terminate(current_thread());
@@ -626,7 +664,8 @@ void SurfaceHost::service(void *object, wait_result_t)
                               port.enumerated());
                     }
                 }
-            } else if (!startsFromDisk() && !port.enumerated()) controller.wake.poll(port);
+                wakes = wake.phase != M5USB2Resume::Phase::Done;
+            } else if (!startsFromDisk() && !port.enumerated()) { controller.wake.poll(port); wakes = true; }
         }
 #endif
         for (unsigned i = 0; i < 3; i++) {
@@ -650,17 +689,44 @@ void SurfaceHost::service(void *object, wait_result_t)
             if (iman & 1) ir[0] = iman; // acknowledge IP before delivery
             action(slot.target, slot.ref, self, i);
             __atomic_add_fetch(&controller.deliveries, 1u, __ATOMIC_RELAXED);
+#if M5_PORT == 3
+            came |= 1u << i;
+#endif
             __atomic_store_n(&slot.inFlight, 0u, __ATOMIC_RELEASE);
             ml_set_interrupts_enabled(flags);
         }
 #if M5_PORT == 3
-        IOSleep(surface6::usbRest(regs, state.ports, unsigned(uptimeNs() / 1000000)));
+        const unsigned ms = controller.pace.rest(surface6::usbPorts(regs, state.ports), came, wakes, __atomic_load_n(&quietLooks, __ATOMIC_RELAXED), unsigned(uptimeNs() / 1000000));
+        controller.pace.wait(PaceThread{controller.pace}, ms);
 #else
         IOSleep(1);
 #endif
     }
 }
 
+#if M5_PORT == 3
+// sysctl debug.surface_usb_pace: what has come of it since the start, for each controller. Root may write 0, each millisecond as before, or 1, which every start begins with.
+static int paceSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    if (req->newptr) {
+        char word[4]{};
+        if (!req->newlen || req->newlen >= sizeof(word)) return EINVAL;
+        if (const int err = SYSCTL_IN(req, word, req->newlen)) return err;
+        if ((word[0] != '0' && word[0] != '1') || word[1]) return EINVAL;
+        __atomic_store_n(&quietLooks, unsigned(word[0] - '0'), __ATOMIC_RELAXED);
+    }
+    char text[512];
+    const auto get = [](const uint32_t &v) { return unsigned(__atomic_load_n(&v, __ATOMIC_RELAXED)); };
+    int n = snprintf(text, sizeof(text), "v=1 on=%u at=%u", get(quietLooks), unsigned(uptimeNs() / 1000000));
+    for (auto *c : controllers) {
+        const auto &p = c->pace;
+        n += snprintf(text + n, sizeof(text) - size_t(n), " port%u=looks:%u,deliveries:%u,bells:%u,trusted:%u,slow:%u,woken:%u,late:%u,longest:%u", unsigned(c == &inputController), get(p.looks),
+                      get(p.deliveries), get(p.bells), get(p.trusted), get(p.slow), get(p.woken), get(p.late), get(p.longest));
+    }
+    return SYSCTL_OUT(req, text, size_t(n) + 1);
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_usb_pace, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, paceSwitch, "A", "Surface: quiet USB devices are looked at less often (1, 0)");
+#endif
 #if M5_PORT >= 2
 bool SurfaceHost::startPolling()
 {
@@ -796,7 +862,7 @@ bool SurfaceHost::probeHost()
 #endif
     if (controller == &bootController && !startPolling()) return false;
     state.stage = 5;
-    controller->active = this;
+    __atomic_store_n(&controller->active, this, __ATOMIC_RELEASE);
     return true;
 #endif
 }
@@ -858,6 +924,7 @@ extern "C" kern_return_t surface_host_start(kmod_info_t *, void *)
     sysctl_register_oid(&sysctl__debug_surface_m5);
 #if M5_PORT == 3
     sysctl_register_oid(&sysctl__debug_surface_m5_urs1);
+    sysctl_register_oid(&sysctl__debug_surface_usb_pace);
     UsbRestDriver::guard = IOLockAlloc();
     UsbRestDriver::rail = IOLockAlloc();
     UsbRestDriver::turns = IOLockAlloc();

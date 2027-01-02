@@ -780,6 +780,7 @@ struct Device {
         const auto &r=t.revival;
         const auto &c=r.report;
         turnipHeard();
+        if (const auto &f=r.trouble;f.by) journal.line("M7 revive failed by=%u ring=%u reg=%x value=%x us=%u gx=%x gmu=%x offus=%u\n",f.by,f.ring,f.reg,f.value,f.us,t.off.hungPower,t.off.hungState,t.off.hungUs);
         journal.line("M7 revive n=%u why=%u step=%u us=%u at=%u powered=%u busy=%x rptr=%u wptr=%u fault=%x irq=%x late=%x votes=%x reset=%x rail=%x asleep=%x awake=%x "
             "sub=%u skipped=%u again=%u core=%u status=%x detail=%x read=%x\n",t.revivals,r.why,r.step,r.us,surface6::uptimeMs(),r.powered,r.busy,r.read,r.written,
             r.fault,r.irq,r.late,r.votes,r.reset,r.rail,r.asleep,r.awake,t.sub,r.given.skipped,r.given.again,c.step,c.status,c.detail,c.value);

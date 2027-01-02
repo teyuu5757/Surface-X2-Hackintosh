@@ -1,0 +1,318 @@
+SPDX-License-Identifier: MIT
+
+adreno830: a GPU that is off takes each word, and the time it needs
+
+Three things about writes behind the GMU's fence, which drops them and wakes the GPU when that is off.
+
+A 64-bit value was written as two words, and then the status was asked for once. It tells of the last write only. If the GPU came on between the two, the first
+word was lost and nobody knew. Linux writes one word and asks, then the next (a6xx_fenced_write). The first thing that a change of rings writes is such a
+value, the address of the SMMU's tables for the next ring.
+
+After 200 tries in 2 ms the ring counted as failed, and the GPU was started anew. On the Surface Pro (X2-85, debug.surface_gpu_off, measured) the longest of
+some 50000 wakes that came through took 1.87 ms, and one did not come through; in the recovery behind it the GPU was on within 0.36 ms of being asked. Now the
+lock is let go after 50 tries, the next look takes the write up again, and only after 100 ms it is a failure. Meanwhile the GMU is asked to leave the power
+on, as Linux does for a change of rings: between two tries the GPU may come and go again. A change of rings goes on where it was, from its first word if the
+GPU has gone off in between.
+
+What a ring failed of is kept: the kind, the register, the value and the time.
+
+diff --git a/adreno830/A830Rings.cpp b/adreno830/A830Rings.cpp
+index 0dffa4a..92c04ab 100644
+--- a/adreno830/A830Rings.cpp
++++ b/adreno830/A830Rings.cpp
+@@ -70,7 +70,7 @@ void A830Rings::restart()
+     __atomic_store_n(&current_,uint32_t(Desktop),__ATOMIC_RELEASE);
+     __atomic_store_n(&switching_,0u,__ATOMIC_RELEASE);
+     __atomic_store_n(&failed_,false,__ATOMIC_RELEASE);
+-    stopped_=working_=false;waiting_=0;
++    stopped_=working_=kept_=false;waiting_=0;pressed_=Pressed;
+ }
+ 
+ void A830Rings::wipe()
+@@ -123,15 +123,27 @@ void A830Rings::lookFrom(GpuPrice::Place place)
+         if(worked_from_)worked_+=now-worked_from_;
+         worked_from_=submitted()==retired()?0:now;
+     }
+-    if(stopped_ || (switching_ && !arrived()))return;
++    if(stopped_)return;
+     uint64_t again=0;
+-    IOReturn status=ring_[current_].catchUp();
+-    if(alone_) {
++    IOReturn status;
++    const bool pressing=switching_ && pressed_<Pressed;
++    if(!pressing && switching_ && !arrived())return;
++    status=pressing?press():ring_[current_].catchUp();
++    if(pressing) {
++        /* A switch that has been asked for goes on before anything else. */
++    } else if(alone_) {
+         if(const uint32_t fence=ring_[Desktop].completed();fence!=seen_ || !busy(Desktop)) {
+             seen_=fence;
+             __atomic_store_n(&moved_,GpuNow(),__ATOMIC_RELEASE);
+         }
+     } else if(!status)if(const unsigned to=turn(&again);to!=current_)status=leave(to);
++    if(status==kIOReturnBusy) {
++        /* The GPU is off and on its way. Until it is here the GMU leaves the power on once it has given it, for between two tries it may come and go again
++         * (Linux says so at a6xx_fenced_write). A switch has asked for that itself. */
++        if(!switching_)keep(true);
++        again=GpuNow()+GpuNsToAbs(AgainNs);
++        status=kIOReturnSuccess;
++    } else if(!status && kept_ && !switching_)keep(false);
+     if(status) {
+         stopped_=true;
+         __atomic_store_n(&failed_,true,__ATOMIC_RELEASE);
+@@ -180,22 +192,47 @@ unsigned A830Rings::turn(uint64_t *again)
+     return current_;
+ }
+ 
++void A830Rings::keep(bool on)
++{
++    if(on==kept_)return;
++    kept_=on;
++    (void)io_.write32(io_.cookie,A8XX_GMUCX_PWR_COL_PREEMPTION_KEEPALIVE,on);
++}
+ /* a8xx_preempt_trigger(). The GMU must not take the power between these writes. */
+ IOReturn A830Rings::leave(unsigned to)
+ {
+-    NativeAdrenoRing &ring=ring_[current_];
+     next_=to;
+     if(working_ && to!=Desktop)__atomic_fetch_add(&used_[to],GpuNsToAbs(InterruptNs),__ATOMIC_RELAXED);
+     record_[to]->wptr=ring_[to].give();
+     if(io_.barrier(io_.cookie) || io_.write32(io_.cookie,A8XX_GMUCX_PWR_COL_PREEMPTION_KEEPALIVE,1))return kIOReturnIOError;
+-    IOReturn status=ring.writeFenced(A8XX_CP_CONTEXT_SWITCH_SMMU_INFO,smmu_iova_,2,A830_AHB_FENCE_STATUS_WRITEDROPPED1);
+-    if(!status)status=ring.writeFenced(A8XX_CP_CONTEXT_SWITCH_PRIV_NON_SECURE_RESTORE_ADDR,record_iova_[to],2,
+-        A830_AHB_FENCE_STATUS_WRITEDROPPED1);
++    kept_=false;                                       /* from here on it is the switch's, and arrived() lets go */
+     asked_=GpuNow();
++    pressed_=0;
+     __atomic_store_n(&switching_,1u,__ATOMIC_RELEASE);
+-    if(!status)status=ring.writeFenced(A8XX_CP_CONTEXT_SWITCH_CNTL,A830_CP_CONTEXT_SWITCH_CNTL_VALUE,1,
+-        A830_AHB_FENCE_STATUS_WRITEDROPPED1);
+-    return status;
++    return press();
++}
++/* The five words of it. The last one sets the CP off, and nothing has happened before that. Only the first one is repeated until the GPU takes it: one that it does
++ * not take later means that it has gone off in between and the ones before are gone, and then it begins with the first one again. */
++IOReturn A830Rings::press()
++{
++    NativeAdrenoRing &ring=ring_[current_];
++    const struct {uint32_t reg,value;} words[Pressed]={
++        {A8XX_CP_CONTEXT_SWITCH_SMMU_INFO,uint32_t(smmu_iova_)},{A8XX_CP_CONTEXT_SWITCH_SMMU_INFO+1,uint32_t(smmu_iova_>>32)},
++        {A8XX_CP_CONTEXT_SWITCH_PRIV_NON_SECURE_RESTORE_ADDR,uint32_t(record_iova_[next_])},
++        {A8XX_CP_CONTEXT_SWITCH_PRIV_NON_SECURE_RESTORE_ADDR+1,uint32_t(record_iova_[next_]>>32)},
++        {A8XX_CP_CONTEXT_SWITCH_CNTL,A830_CP_CONTEXT_SWITCH_CNTL_VALUE}};
++    for(unsigned anew=0;;) {
++        IOReturn status=kIOReturnSuccess;
++        pressed_=0;
++        for(const auto &word:words) {
++            if((status=ring.writeFenced(word.reg,word.value,A830_AHB_FENCE_STATUS_WRITEDROPPED1,pressed_!=0)))break;
++            ++pressed_;
++        }
++        if(!status)break;
++        if(status!=kIOReturnBusy || !pressed_ || ++anew>=8) {if(status==kIOReturnBusy)pressed_=0;return status;}
++    }
++    asked_=GpuNow();
++    return kIOReturnSuccess;
+ }
+ 
+ /* a8xx_preempt_irq(). A look can come at any time, not only with the interrupt at the end: the CP clears STOP as it begins to save, and BUSY
+diff --git a/adreno830/A830Rings.h b/adreno830/A830Rings.h
+index 8a6434a..9adce22 100644
+--- a/adreno830/A830Rings.h
++++ b/adreno830/A830Rings.h
+@@ -24,6 +24,8 @@ public:
+     static constexpr uint64_t SwitchNs=5000000000;
+     /* The same where no switch can tell (stay): the ring's oldest job has not ended in that time. */
+     static constexpr uint64_t AloneNs=30000000000;
++    /* When a write that the sleeping GPU did not take is taken up again. */
++    static constexpr uint64_t AgainNs=100000;
+ 
+     /* buffers: NativeAdrenoGpuContext's. ttbr0: what its context bank has. */
+     IOReturn attach(const NativeAdrenoRingIo &,const NativeAdrenoGpuBuffer *buffers,uint64_t ttbr0);
+@@ -59,6 +61,10 @@ public:
+     }
+     /* Only a recovery helps: a register did not take a write, or the CP does not finish a switch. */
+     bool failed() const {return __atomic_load_n(&failed_,__ATOMIC_ACQUIRE);}
++    /* Which ring could not go on, and why; only while failed(). */
++    const NativeAdrenoRingTrouble &trouble(uint32_t *ring) const {*ring=current_;return ring_[current_].trouble();}
++    /* Whether the GPU is off and has not taken a write yet. Whoever can wake it otherwise does so, and looks. */
++    bool refused() const {return ring_[current()].refused();}
+     /* Signed: the switch may have begun after now was read. */
+     bool overdue(uint64_t now) const {
+         if(alone())return busy(Desktop) && int64_t(now-__atomic_load_n(&moved_,__ATOMIC_ACQUIRE))>=int64_t(GpuNsToAbs(AloneNs));
+@@ -79,6 +85,9 @@ private:
+     GpuSpin lock_;
+     uint32_t current_=Desktop,next_=Desktop,switching_=0;   /* under lock_, as all below */
+     bool stopped_=false,failed_=false,alone_=false;
++    uint32_t pressed_=0;                               /* leave(): how many of its writes the GPU has taken, while switching_ and not all; Pressed: all */
++    bool kept_=false;                                  /* the GMU is asked to leave the power on, because of a write that was not taken */
++    enum : uint32_t {Pressed=5};
+     uint32_t seen_=0;uint64_t moved_=0;                /* alone: Desktop's fence at the last look, and when it moved or there was no work */
+     uint64_t asked_=0;                                 /* when the switch began */
+     uint64_t waiting_=0,until_=0;                      /* since when the others have waited for the desktop; the end of their turn */
+@@ -97,6 +106,8 @@ private:
+     void charge(uint64_t now);
+     unsigned turn(uint64_t *again);
+     IOReturn leave(unsigned to);
++    IOReturn press();
++    void keep(bool on);
+     bool arrived();
+ };
+ #endif
+diff --git a/adreno830/NativeAdrenoRing.cpp b/adreno830/NativeAdrenoRing.cpp
+index 653230d..2a1c157 100644
+--- a/adreno830/NativeAdrenoRing.cpp
++++ b/adreno830/NativeAdrenoRing.cpp
+@@ -67,39 +67,46 @@ size_t type4(uint32_t *words,size_t at,uint32_t reg,uint32_t value)
+ }
+ }
+ 
+-IOReturn NativeAdrenoRing::poison()
++IOReturn NativeAdrenoRing::poison(NativeAdrenoRingTrouble::Why why,uint32_t reg,uint32_t value,uint32_t us)
+ {
++    if(!trouble_.why)trouble_={why,reg,value,us};
+     __atomic_store_n(&poisoned_,true,__ATOMIC_RELEASE);return kIOReturnIOError;
+ }
+-/* KGSL gen8_fenced_write (ARCHITECTURE 4.13.2): a write that arrives while the GX domain is not ready is dropped and flagged. It is
+- * then given again after 10 us, at most 200 times; more than 100 tries is recorded, the 200th failure is an error and poisons the
+- * ring (the device goes to recovery). The status is not cleared between tries, as in KGSL and Linux. */
+-IOReturn NativeAdrenoRing::writeFenced(uint32_t reg,uint64_t value,unsigned words,uint32_t dropped)
++/* KGSL gen8_fenced_write (ARCHITECTURE 4.13.2), Linux a6xx_fenced_write: a write that arrives while the GX domain is not ready is dropped and flagged, and
++ * wakes it. It is then given again after 10 us. The status is not cleared between tries, as in KGSL and Linux. Both give up after 2 ms. Here it is left after
++ * WptrSpin tries, so that nobody holds the lock for longer, and taken up again by the next look (A830Rings::lookFrom); only after WptrGiveUpNs is the ring
++ * poisoned and the device goes to recovery. */
++IOReturn NativeAdrenoRing::writeFenced(uint32_t reg,uint32_t value,uint32_t dropped,bool once)
+ {
+     ++wptr_.writes;
++    const uint32_t most=once?1:refused_?NativeAdrenoRingWptrAgain:NativeAdrenoRingWptrSpin;
+     for(uint32_t tries=0;;++tries) {
+         {
+             const GpuTimed time(GpuPrice::Pointer);
+-            for(unsigned i=0;i<words;++i)if(io_.write32(io_.cookie,reg+i,uint32_t(value>>(32*i))))return poison();
++            if(io_.write32(io_.cookie,reg,value))return poison(NativeAdrenoRingTrouble::Register,reg,value);
+         }
+         if(!io_.fence_status)return kIOReturnSuccess;
+         uint32_t status=0;
+         {
+             const GpuTimed time(GpuPrice::Barrier);
+-            if(io_.barrier(io_.cookie))return poison();
++            if(io_.barrier(io_.cookie))return poison(NativeAdrenoRingTrouble::Barrier,reg,value);
+         }
+         {
+             const GpuTimed time(GpuPrice::Answer);
+-            if(io_.fence_status(io_.fence_cookie,0,&status))return poison();
++            if(io_.fence_status(io_.fence_cookie,0,&status))return poison(NativeAdrenoRingTrouble::Status,reg,value);
+         }
+         if(!(status&dropped)) {
+-            if(tries)++wptr_.dropped;
++            if(refused_)++wptr_.dropped;
+             if(tries>NativeAdrenoRingWptrSlowAfter)++wptr_.slow;
++            __atomic_store_n(&refused_,uint64_t(0),__ATOMIC_RELEASE);
+             return kIOReturnSuccess;
+         }
+-        if(tries+1>=NativeAdrenoRingWptrRetries) {
++        const uint64_t now=GpuNow();
++        if(!refused_)__atomic_store_n(&refused_,now?now:1,__ATOMIC_RELEASE);        /* never later than now */
++        if(tries+1>=most) {
++            if(now-refused_<GpuNsToAbs(NativeAdrenoRingWptrGiveUpNs))return kIOReturnBusy;
+             ++wptr_.dropped;++wptr_.failures;
+-            poison();
++            poison(NativeAdrenoRingTrouble::NotTaken,reg,value,uint32_t(GpuAbsToNs(now-refused_)/1000));
+             return kIOReturnTimeout;
+         }
+         if(io_.delay_us)io_.delay_us(io_.cookie,NativeAdrenoRingWptrDelayUs);
+@@ -110,7 +117,7 @@ IOReturn NativeAdrenoRing::catchUp()
+ {
+     const uint32_t to=writeIndex();
+     if(to==given_)return kIOReturnSuccess;
+-    const IOReturn status=writeFenced(regs_.wptr,to,1,A830_AHB_FENCE_STATUS_WRITEDROPPED0);
++    const IOReturn status=writeFenced(regs_.wptr,to,A830_AHB_FENCE_STATUS_WRITEDROPPED0);
+     if(!status)given_=to;
+     return status;
+ }
+@@ -260,7 +267,7 @@ IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,u
+     /* The BR read pointer as the CP last wrote it to memptrs+0 (CP_RB_RPTR_ADDR, RBRPWB privileged): no GX register is read, so the
+      * check works while GX is collapsed (IFPC). */
+     const uint32_t rptr=__atomic_load_n(&fence_[A830_MEMPTRS_RPTR/4],__ATOMIC_ACQUIRE);
+-    if(rptr>=size_words)return poison();               /* an impossible read pointer: the CP or the memory is lost */
++    if(rptr>=size_words)return poison(NativeAdrenoRingTrouble::ReadPointer,0,rptr);     /* an impossible read pointer: the CP or the memory is lost */
+     const uint32_t used=(next_-rptr)&mask;
+     if(word_count+extra+NativeAdrenoRingGapWords>size_words-used)return kIOReturnBusy;
+     uint32_t at=next_;
+@@ -271,7 +278,7 @@ IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,u
+     if(kind==RingFenceKernel)status=emitFence(at,seq,&end);
+     else if(framed)status=emitFramedFence(at,seq,&end);
+     if(status)return status;
+-    if(io_.barrier(io_.cookie))return poison();        /* dsb: every ring word lands before the CP sees WPTR */
++    if(io_.barrier(io_.cookie))return poison(NativeAdrenoRingTrouble::Barrier);        /* dsb: every ring word lands before the CP sees WPTR */
+     if(reset)reset_pending_=false;
+     __atomic_store_n(&next_,end,__ATOMIC_RELEASE);     /* first: whoever sees the number finds its words */
+     if(kind!=RingFenceNone)__atomic_store_n(&issued_,seq,__ATOMIC_RELEASE);
+@@ -311,7 +318,8 @@ IOReturn NativeAdrenoRing::recover()
+ {
+     if(!attached_)return kIOReturnNotReady;
+     for(size_t i=0;i<ring_bytes_/4;++i)ring_[i]=0;
+-    if(io_.barrier(io_.cookie))return poison();
++    refused_=0;trouble_={};
++    if(io_.barrier(io_.cookie))return poison(NativeAdrenoRingTrouble::Barrier);
+     __atomic_store_n(&fence_[A830_MEMPTRS_RPTR/4],0u,__ATOMIC_RELAXED);
+     __atomic_store_n(&fence_[A830_MEMPTRS_BV_RPTR/4],0u,__ATOMIC_RELAXED);
+     __atomic_store_n(&fence_[NativeAdrenoRingFenceBvOffset/4],issued_,__ATOMIC_RELAXED);
+diff --git a/adreno830/NativeAdrenoRing.h b/adreno830/NativeAdrenoRing.h
+index 1a1563f..6c246f2 100644
+--- a/adreno830/NativeAdrenoRing.h
++++ b/adreno830/NativeAdrenoRing.h
+@@ -57,7 +57,7 @@ struct NativeAdrenoRingWptrStats {
+     uint32_t dropped;    /* writes the fence dropped at least once */
+     uint32_t retries;    /* repeated writes in total */
+     uint32_t slow;       /* writes that needed more than NativeAdrenoRingWptrSlowAfter retries (recorded, ARCHITECTURE 4.13.2) */
+-    uint32_t failures;   /* writes still dropped after the last retry: the ring is poisoned, the device goes to recovery */
++    uint32_t failures;   /* writes not taken for WptrGiveUpNs: the ring is poisoned, the device goes to recovery */
+ };
+ enum : uint32_t {
+     NativeAdrenoRingSwitchWords = 17,        /* CP_SET_PSEUDO_REG and CP_SET_AMBLE (a6xx_emit_set_pseudo_reg) */
+@@ -69,11 +69,18 @@ enum : uint32_t {
+     NativeAdrenoRingFenceWords = 7,          /* kernel submissions: CP_SCRATCH_GLOBAL[2] + CACHE_CLEAN|IRQ timestamp */
+     NativeAdrenoRingFramedFenceWords = 31+NativeAdrenoRingYieldWords,   /* user submissions: scratch, BV timestamp, BR wait, ring timestamp */
+     NativeAdrenoRingGapWords = 8,            /* never filled: a full ring is never mistaken for an empty one */
+-    NativeAdrenoRingWptrRetries = 200,       /* KGSL GMU_CORE_LONG_WAKEUP_RETRY_LIMIT */
++    NativeAdrenoRingWptrSpin = 50,           /* tries in a row, with the rings' lock held: nearly every wake is over by then */
++    NativeAdrenoRingWptrAgain = 4,           /* and each time that it is taken up again */
++    NativeAdrenoRingWptrGiveUpNs = 100000000, /* KGSL and Linux give up after 2 ms; the Surface has needed 1.83, and once more than 2 */
+     NativeAdrenoRingWptrSlowAfter = 100,     /* KGSL GMU_CORE_SHORT_WAKEUP_RETRY_LIMIT: recorded */
+     NativeAdrenoRingWptrDelayUs = 10,        /* KGSL GMU_CORE_WAKEUP_DELAY_US */
+     NativeAdrenoRingFenceBvOffset = 12       /* msm_rbmemptrs.bv_fence */
+ };
++/* Why a ring is poisoned: what was done, the register and the value, and for a write that was not taken how long, in microseconds. */
++struct NativeAdrenoRingTrouble {
++    enum Why : uint32_t {None,Register,Barrier,Status,NotTaken,Words,ReadPointer};
++    uint32_t why,reg,value,us;
++};
+ class NativeAdrenoRing final {
+     NativeAdrenoRingIo io_{};
+     NativeAdrenoRingRegs regs_{};
+@@ -86,7 +93,9 @@ class NativeAdrenoRing final {
+     uint32_t next_=0,given_=0,issued_=0;                 /* given_: the write pointer the CP has */
+     bool attached_=false,poisoned_=false,reset_pending_=false;
+     uint32_t context_=0;
+-    IOReturn poison();
++    uint64_t refused_=0;                               /* since when a write has not been taken, for the GPU is off; 0: the last one was */
++    NativeAdrenoRingTrouble trouble_{};
++    IOReturn poison(NativeAdrenoRingTrouble::Why why=NativeAdrenoRingTrouble::Words,uint32_t reg=0,uint32_t value=0,uint32_t us=0);
+     size_t switchWords(uint32_t *words,size_t at) const;
+     /* wait: the fence a context entry waits for. */
+     IOReturn emitPrologue(uint32_t at,bool reset,uint32_t wait,uint32_t *end);
+@@ -119,8 +128,12 @@ public:
+     IOReturn begin();
+     /* After packets without a fence, once jobs may come: an idle CP leaves its ring only if a yield was the last thing both its threads read. */
+     IOReturn rest();
+-    /* A write to registers behind the GMU's AHB fence; dropped: the fence status bit that says it did not arrive. */
+-    IOReturn writeFenced(uint32_t reg,uint64_t value,unsigned words,uint32_t dropped);
++    /* A write to a register behind the GMU's AHB fence; dropped: the fence status bit that says it did not arrive. One word at a time, as Linux does it, for
++     * the status tells of the last one only. kIOReturnBusy: the GPU is off and not here yet, nothing is wrong, and the same is to be written again soon. once: not tried again here. */
++    IOReturn writeFenced(uint32_t reg,uint32_t value,uint32_t dropped,bool once=false);
++    /* Since when the last one has not been taken; 0: it was. */
++    uint64_t refused() const {return __atomic_load_n(&refused_,__ATOMIC_ACQUIRE);}
++    const NativeAdrenoRingTrouble &trouble() const {return trouble_;}
+     /* While the CP runs this ring: its write pointer, unless it has that. */
+     IOReturn catchUp();
+     /* The CP is about to take the write pointer from the ring's record. */
