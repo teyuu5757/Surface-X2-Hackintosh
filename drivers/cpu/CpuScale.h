@@ -55,11 +55,15 @@ struct CpuGovernor {
     unsigned mean = 0, meanAll = 0;     // what the busiest core does on the average of some looks, and all of them together, in MHz: so it means the same after a step
     unsigned restPlace = 0;     // where a group stays that gets no work
     // 27.3-1.1.18, debug.surface_film_floor. NEEDED is there for the picture of a window that is moved or a page that glides: 3.4 ms of work at 3436 MHz take 5.3 ms at 2200 and 6.9 at 1690, of the 8.35 that
-    // there are. Beside a film the panel gets as many pictures (118 a second, measured), but with little work in each. So FILM counts in its place once the busiest core has done no more than LIGHT for
-    // FILMAFTER, and no longer as soon as two looks in a row have more than that, or somebody touches the machine.
+    // there are. Beside a film the panel gets as many pictures (118 a second, measured), but with little work in each. So FILM counts in its place while the busiest core does no more than LIGHT, and not once
+    // two looks in a row have more than that, while programs wait for much from the disk, or when somebody touches the machine, and then not for FILMAFTER.
     static constexpr unsigned light = 1000, filmAfterMs = 1000;
     unsigned film = 0, heavies = 0, calmFrom = 0;
     bool easy = false;
+    // Why not, at the last look (FILMNO), for the sysctl: EASY it is allowed; no pictures; somebody touches the machine; the disk; two heavy looks in a row; a heavy average; and only the wait after one of them.
+    enum FilmNo : unsigned { Easy, NoPictures, Hand, Disk, Heavy, Average, Wait, FilmNos };
+    unsigned filmNo = Wait;
+    bool disk = false;          // programs wait for much from the disk; INPUT says so as well, but it is no hand
     unsigned behind = 0;        // debug.surface_background and surface_utility: there is such work here, and it may ask for so many MHz
 
     void table(unsigned n, const unsigned *khz, unsigned now)
@@ -230,8 +234,12 @@ private:
         mean = (3 * mean + mhz[at] * busy / 100 + 2) / 4;
         meanAll = (3 * meanAll + mhz[at] * together / 100 + 2) / 4;
         heavies = mhz[at] * busy / 100 > light ? heavies + 1 : 0;
-        if (!film || !frames || input || heavies >= 2 || mean > light) { calmFrom = nowMs; easy = false; }
-        else if (nowMs - calmFrom >= filmAfterMs) easy = true;
+        filmNo = !frames ? NoPictures : disk ? Disk : input ? Hand : heavies >= 2 ? Heavy : mean > light ? Average : Wait;
+        // 27.3-1.1.19. Only after a hand, or a time without pictures, a second has to be quiet first. Until then that was so after everything, and beside a real film something came about once a second: a file
+        // that was read, a burst of 16 ms. So the lower floor was allowed for 32 to 45 % of the time (measured), and the model waits for 64 to 70 % of it, while the reasons themselves take 3 to 10.
+        if (!film || filmNo == NoPictures || filmNo == Hand) calmFrom = nowMs;
+        easy = film && filmNo == Wait && nowMs - calmFrom >= filmAfterMs;
+        if (easy) filmNo = Easy;
         unsigned want;
         const bool full = busy >= r.full;
         if (frames) {
@@ -271,6 +279,11 @@ struct CpuQuiet {
     enum Who : unsigned { All, One, Little };
     enum Why : unsigned { Calm, Input, Program, Busy, Crowd, Work, Disk, Off, Reasons };
     static constexpr unsigned calmMs = 300, littleMs = 600, inputMs = 500;
+    // 27.3-1.1.19, debug.surface_quiet_stay: the faster group is asked for in the third look at a thread that works on, not in the second, and left 150 ms after the last sign, not 600. Beside a film it worked for
+    // a tenth of the time and took as much as the slower one in all of it (623 and 559 mW, measured two minutes after a start). On the model (tests/cpu/desk.inc, Film) the cores take 10 to 18 % less, no
+    // picture more is late, and a calculation of 228 ms takes 2 ms longer.
+    static constexpr unsigned littleStayMs = 150;
+    bool stay = false;
     // 27.3-1.1.14, with debug.surface_idle_clock: sooner. On the model (tests/cpu/desk.inc) nothing is slower for it; a real Mac takes its groups down several times a second (measured, M4 Pro).
     static constexpr unsigned calmSoonMs = 100, littleSoonMs = 200, inputSoonMs = 150;
     bool soon = false;
@@ -299,9 +312,9 @@ struct CpuQuiet {
             if (work > enterWork) since = nowMs;
             return nowMs - since >= (soon ? calmSoonMs : calmMs) ? go(One, Calm, nowMs) : who;
         }
-        const bool busy = insists >= 2, much = who == Little ? work > outgrown : work > littleWork || s.steady > light;
+        const bool busy = insists >= (stay ? 3 : 2), much = who == Little ? work > outgrown : work > littleWork || s.steady > light;
         if (s.input || s.program || busy || much) return go(One, s.input ? Input : s.program ? Program : busy ? Busy : Work, nowMs, true);
-        return level > 1 && who == One && nowMs - since >= (soon ? littleSoonMs : littleMs) ? go(Little, Calm, nowMs) : level == 1 && who == Little ? go(One, Off, nowMs) : who;
+        return level > 1 && who == One && nowMs - since >= (stay ? littleStayMs : soon ? littleSoonMs : littleMs) ? go(Little, Calm, nowMs) : level == 1 && who == Little ? go(One, Off, nowMs) : who;
     }
 private:
     // AGAIN: the sign counts also if the arrangement is this one already.
