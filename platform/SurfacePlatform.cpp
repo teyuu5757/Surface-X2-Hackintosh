@@ -23,6 +23,7 @@
 #include "CacheSwitch.h"
 #include "EnergySwitch.h"
 #include "LinkSwitch.h"
+#include "RailSwitch.h"
 #include "ModeSwitch.h"
 
 class SurfacePlatform : public IOService {
@@ -89,6 +90,8 @@ bool SurfacePlatform::start(IOService *provider)
     sysctl_register_oid(&surface6::sysctl__debug_surface_power);
     surface6::LinkSwitch::board = &links;
     sysctl_register_oid(&surface6::sysctl__debug_surface_links);
+    surface6::RailSwitch::guard = IOLockAlloc();                    // without it that one question has no answer
+    sysctl_register_oid(&surface6::sysctl__debug_surface_rails);
     log.text = static_cast<char *>(IOMallocData(surface6::LogStore::size));  // without it lines are counted, not kept
     surface6::milestone("SurfaceAtPlatform");
     read();
