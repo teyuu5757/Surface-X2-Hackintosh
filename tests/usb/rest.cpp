@@ -66,6 +66,12 @@ struct Port {
 
     bool powered() const { return power; }
     unsigned state() const { return pm; }
+    // What it has been told last. ATHOLD: what comes at the very last moment before nothing can come any more.
+    unsigned told = 0;
+    unsigned going() const { return told ? told : pm; }
+    bool held = false;
+    void (*atHold)(Port &) = nullptr;
+    void hold(bool on) { CHECK(held != on); if (on && atHold) { auto f = atHold; atHold = nullptr; f(*this); } held = on; }
     bool runs() const { return run && !halted; }
     bool whole() const { return !memcmp(regs, original, sizeof(regs)); }
     void powers() const;                        // nobody reads it while its supply is low
@@ -89,9 +95,9 @@ struct Port {
     {
         if (at == cap) {
             // The run bit alone, never an order, and given only to a controller that has halted. Nobody else has it, and macOS's driver is at 2, or has just left it.
-            CHECK((value & ~1u) == 0x40c && reserved && !owner && pm >= 2);
+            CHECK((value & ~1u) == 0x40c && reserved && !owner && pm >= 2 && held && going() >= 2);
             if (value & 1) { CHECK(halted && !run); run = true; halted = false; haltAt = 0; ++starts; }
-            else { CHECK(pm == 2 && runs() && !connected); run = false; ++stops; if (!turns) haltAt = nowAt() + haltDelay; }
+            else { CHECK(pm == 2 && going() == 2 && runs() && !connected); run = false; ++stops; if (!turns) haltAt = nowAt() + haltDelay; }
             return;
         }
         // Told to sleep only while it stands; told to wake also if macOS's driver was the first.
@@ -829,6 +835,28 @@ static void halts()
         m.a.wakes(2);
         m.run(2000);
         CHECK(m.a.on() && m.a.whole() && !m.a.starts && !m.a.rest.stopped && !m.a.reserved);
+        ++cases;
+    }
+    // At the last moment before the run bit is taken it is told to start, or to go to sleep, or something is plugged in: the bit stays as it is.
+    for (unsigned what = 0; what < 3; ++what) {
+        Machine m;
+        static unsigned which; which = what;
+        m.a.atMark = [](Port &p) { if (p.step == Port::Rest::Halt) p.atHold = [](Port &q) {
+            if (which == 2) q.plug(true); else { q.told = which ? 1 : 3; if (!which) q.raise(); } }; };
+        m.ready();
+        m.pass();
+        CHECK(!m.a.stops && !m.a.writes && !m.a.rest.stopped && m.a.why == Why::Busy && !m.a.rule.failed);
+        ++cases;
+    }
+    // One that halts late, and the system goes to sleep while that is waited for: the bit is macOS's from then on.
+    {
+        Machine m;
+        m.a.haltDelay = 150;
+        m.ready();
+        m.a.after(24 + 120, [](Port &p) { p.told = 1; p.sleep(); });
+        m.pass();
+        m.run(200);
+        CHECK(m.a.stops == 1 && !m.a.starts && !m.a.run && m.a.pm == 1);
         ++cases;
     }
     // Plugged in between the word on the disk and the run bit: it is left alone.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Surface 2076 only. IOPMPowerSource publication adapted from the MIT
-// X1EBattery.h in native-display. No GLINK and no charge limits. The fan is the
+// X1EBattery.h in native-display. No GLINK. The charge limit: drivers/battery/ChargeLimit.h. The fan is the
 // SAM's: it is told the performance profile and asked how fast the fan turns
 // (Fan in Sam.h). How often is asked and what the system is told: drivers/battery/Charge.h.
 #include <IOKit/IOService.h>
@@ -21,7 +21,9 @@
 #include "Cover.h"
 #include "UartKernel.h"
 #include "../../drivers/battery/Charge.h"
+#include "../../drivers/battery/SurfaceSMC.h"
 #include "../../drivers/cover/CoverDevice.h"
+#include "../DataNote.h"
 #include "../EndNow.h"
 #include "../Evidence.h"
 #include "../Timeline.h"
@@ -65,6 +67,46 @@ int lowestSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_lowest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, lowestSwitch, "I", "Percent at which the Surface switches itself off");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_fan, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, fanSwitch, "I", "Surface fan speed and profile");
+
+// debug.surface_charge. Root may write: 1, the limit that is set in macOS is passed on to the SAM, which may keep it over a restart; 0, as after every start: it is only looked at. What
+// reading gives: what macOS wants, and what the SAM says (ChargeLimit.h). Switching it off takes nothing back; that is done where the limit was set.
+charge::Limit chargeLimit{};
+unsigned chargeKept;                // what the SAM said first on this machine is on the disk
+int chargeSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    if (req->newptr) {
+        char word[4]{};
+        if (!req->newlen || req->newlen >= sizeof(word)) return EINVAL;
+        if (const int err = SYSCTL_IN(req, word, req->newlen)) return err;
+        if ((word[0] != '0' && word[0] != '1') || word[1]) return EINVAL;
+        __atomic_store_n(&charge::may, unsigned(word[0] - '0'), __ATOMIC_RELEASE);
+    }
+    const auto w = charge::Wish::of(__atomic_load_n(&charge::wish, __ATOMIC_ACQUIRE));
+    const auto &c = chargeLimit;
+    char text[224];
+    const int n = snprintf(text, sizeof(text), "v=1 may=%u kept=%u asked=%u wish=%u flags=%x state=%u ways=%x way=%u before=%u percent=%u limit=%u sent=%u off=%u error=%u status=%u calls=%u",
+                           __atomic_load_n(&charge::may, __ATOMIC_RELAXED), __atomic_load_n(&chargeKept, __ATOMIC_RELAXED), unsigned(w.any), w.percent, w.flags, c.state, c.ways, c.way, c.before,
+                           c.percent, c.now(), c.sent, unsigned(c.off), c.error, c.status, __atomic_load_n(&charge::calls, __ATOMIC_RELAXED));
+    return SYSCTL_OUT(req, text, size_t(n) + 1);
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_charge, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, chargeSwitch, "A", "Surface: the charge limit, and whether the SAM is told of it (0, 1)");
+
+// What the SAM said first is written once and for all starts, before anything is ever sent to it: /private/var/log/surface-charge-found.txt, the ways, the way, the one before and the
+// percent, in six hexadecimal digits. A thread of its own, for the SAM's has not the stack for it.
+char chargeFound[surface6::DataNote::size + 1];
+void keepCharge(void *, wait_result_t)
+{
+    static constexpr char file[] = "surface-charge-found.txt";
+    for (unsigned i = 0; i < 120; ++i, IOSleep(5000)) {
+        char word[surface6::DataNote::size + 1];
+        int err = surface6::DataNote::read(file, word);
+        if (err == ENOENT && !(err = surface6::DataNote::write(file, chargeFound))) err = surface6::DataNote::read(file, word);
+        if (err) continue;
+        __atomic_store_n(&chargeKept, 1, __ATOMIC_RELEASE);
+        break;
+    }
+    (void)thread_terminate(current_thread());
+}
 
 void logSerial(const surface6::PlatformClient &log, unsigned acpi, const M61Serial &v)
 {
@@ -206,7 +248,7 @@ public:
         part = p;
     }
 
-    __attribute__((noinline)) void publishPack(const sam::Pack &pack, const sam::Sample &v, const PackFacts &facts, bool charging, bool charged)
+    __attribute__((noinline)) void publishPack(const sam::Pack &pack, const sam::Sample &v, const PackFacts &facts, bool charging, bool charged, bool held)
     {
         const bool first = !part;
         below(part, this);
@@ -228,10 +270,11 @@ public:
         }
         if (facts.temperature) number("Temperature", facts.temperature);
         else forget("Temperature");
-        // Why it is not charged: the SAM does not say, and 0 is "no reason known", as upstream has it.
+        // Why it is not charged: because of the limit (bit 24, by which powerd knows that; seen by onepluspad-2pro-macos on a MacBook Pro), or 0, no reason known. What a
+        // Mac has for ChargerInhibitReason then is not known here.
         OSDictionary *charger = OSDictionary::withCapacity(4);
         if (charger) {
-            PackFacts::number(charger, "NotChargingReason", 0);
+            PackFacts::number(charger, "NotChargingReason", held ? 1u << 24 : 0);
             PackFacts::number(charger, "ChargerInhibitReason", 0);
             PackFacts::number(charger, "IsCharging", charging);
             PackFacts::number(charger, "ChargingCurrent", charging && v.current.valid && v.current.milliamps > 0 ? v.current.milliamps : 0);
@@ -240,7 +283,7 @@ public:
         }
     }
 
-    __attribute__((noinline)) void publish(const sam::Pack &pack, const sam::Sample &v, const x1e_batt_policy::Estimate &t, const charge::View &view, const PackFacts &facts)
+    __attribute__((noinline)) void publish(const sam::Pack &pack, const sam::Sample &v, const x1e_batt_policy::Estimate &t, const charge::View &view, const PackFacts &facts, bool held)
     {
         const unsigned toEmpty = x1e_batt_policy::secondsToMinutes(v.external ? x1e_batt_policy::kUnknownTime : t.tteSec);
         const unsigned toFull = x1e_batt_policy::secondsToMinutes(v.external ? t.ttfSec : x1e_batt_policy::kUnknownTime);
@@ -271,7 +314,7 @@ public:
         setTimeRemaining(v.external ? toFull : toEmpty);
         number("AvgTimeToEmpty", toEmpty);
         number("AvgTimeToFull", toFull);
-        publishPack(pack, v, facts, view.charging, view.full);
+        publishPack(pack, v, facts, view.charging, view.full, held);
         updateStatus();
     }
 private:
@@ -317,6 +360,7 @@ private:
     void tellCharger(const sam::Sample &v, bool edge);
     void askName(Transport &link);
     void end(const sam::Sample &v);
+    void limitCharge(Transport &link);
     IOLock *lock;
     bool leaving, over;
     Transport *line;                    // while the SAM can be asked, and of its thread alone
@@ -338,6 +382,8 @@ bool SurfaceSAM::start(IOService *provider)
     if (!surface6::launch<SurfaceSAM, &SurfaceSAM::monitor>(this)) return false;
     sysctl_register_oid(&sysctl__debug_surface_fan);
     sysctl_register_oid(&sysctl__debug_surface_lowest);
+    sysctl_register_oid(&sysctl__debug_surface_charge);
+    SurfaceSMC::publish(this);
     if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceSAM::ending, this, nullptr);
     registerService();
     return true;
@@ -387,6 +433,8 @@ bool SurfaceSAM::rest(unsigned ms)
         (void)line->listen();
         const unsigned now = surface6::uptimeMs();
         if (cover.step(*line, kept.host, now)) tellCover();
+        // Somebody waits for an answer (SurfaceSMC.h).
+        if (chargeLimit.state == charge::Limit::Known && __atomic_load_n(&charge::asked, __ATOMIC_ACQUIRE) != charge::answered / 2) limitCharge(*line);
         for (surface6::CoverMail::Letter letter;;) {
             IOLockLock(lock);
             const bool any = kept.host.mail.take(letter);
@@ -424,7 +472,10 @@ __attribute__((noinline)) void SurfaceSAM::tellSystem(const sam::Sample &v, uint
 {
     auto &r = kept;
     const unsigned ms = surface6::uptimeMs();
-    r.view.look(v.external, v.state, v.percent, ms);
+    // At the limit there is nothing to wait for, as with the SAM's own word for it (bit 3).
+    const bool reached = chargeLimit.holds(v.external, v.state & 2, v.percent);
+    r.view.look(v.external, v.state | (reached ? 8 : 0), v.percent, ms);
+    const bool held = reached && !r.view.charging && !r.view.full;
     // While a short pause in charging is not shown (charge::View), the time to the end is not lost either.
     int32_t ma = v.current.valid ? v.current.milliamps : 0;
     if (r.view.charging && ma <= 0 && r.times.current.avgMa > 0) ma = r.times.current.avgMa;
@@ -448,9 +499,9 @@ __attribute__((noinline)) void SurfaceSAM::tellSystem(const sam::Sample &v, uint
         } else if (b) b->release();
     }
     const bool timed = (v.external ? estimate.ttfSec : estimate.tteSec) != x1e_batt_policy::kUnknownTime;
-    const unsigned seen = v.percent | unsigned(v.external) << 8 | unsigned(r.view.charging) << 9 | unsigned(r.view.full) << 10 | (v.state & 4) << 9 | unsigned(timed) << 12;
+    const unsigned seen = v.percent | unsigned(v.external) << 8 | unsigned(r.view.charging) << 9 | unsigned(r.view.full) << 10 | (v.state & 4) << 9 | unsigned(timed) << 12 | unsigned(held) << 13;
     if (battery && r.notice.due(seen, ms)) {
-        battery->publish(r.pack, v, estimate, r.view, r.facts);
+        battery->publish(r.pack, v, estimate, r.view, r.facts, held);
         surface6::milestone("SurfaceAtBattery");
     }
 }
@@ -477,6 +528,36 @@ __attribute__((noinline)) void SurfaceSAM::askName(Transport &link)
     char key[32];
     snprintf(key, sizeof(key), "SAMTemperature%uName", channel);
     if (kept.names.name[0]) setProperty(key, kept.names.name);
+}
+
+// What macOS wants of the charge limit, and what the SAM says of it: once at the start, every five minutes, and when it has changed.
+__attribute__((noinline)) void SurfaceSAM::limitCharge(Transport &link)
+{
+    struct Io {
+        Transport &link;
+        unsigned ask(uint8_t *out, unsigned room, unsigned &got) { return link.chargeWay(out, room, got); }
+        unsigned set(unsigned percent, unsigned &status) { return link.setChargeWay(percent, status); }
+    } io{link};
+    const unsigned asked = __atomic_load_n(&charge::asked, __ATOMIC_ACQUIRE);           // before the wish itself
+    const auto w = charge::Wish::of(__atomic_load_n(&charge::wish, __ATOMIC_ACQUIRE));
+    const bool may = __atomic_load_n(&charge::may, __ATOMIC_ACQUIRE), kept = __atomic_load_n(&chargeKept, __ATOMIC_ACQUIRE);
+    auto &c = chargeLimit;
+    const unsigned was = c.state;
+    const bool news = c.step(io, w, may, kept, surface6::uptimeMs());
+    __atomic_store_n(&charge::holds, c.now(), __ATOMIC_RELEASE);
+    __atomic_store_n(&charge::answered, asked * 2 + unsigned(w.any && c.agrees(w)), __ATOMIC_RELEASE);
+    __atomic_store_n(&charge::ready, unsigned(c.state == charge::Limit::Known), __ATOMIC_RELEASE);
+    if (!news) return;
+    uint32_t raw[4];
+    __builtin_memcpy(raw, c.raw, sizeof(raw));
+    platform.line("Surface M61 chargeraw size=%u rawone=%x rawtwo=%x rawthree=%x rawfour=%x at=%u\n", c.size, raw[0], raw[1], raw[2], raw[3], surface6::uptimeMs());
+    if (was == charge::Limit::Unasked && c.state == charge::Limit::Known) {
+        snprintf(chargeFound, sizeof(chargeFound), "%02x%x%x%02x", c.ways, c.way, c.before, c.percent);
+        thread_t t;
+        if (kernel_thread_start(keepCharge, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);
+    }
+    platform.line("Surface M61 chargelimit state=%u ways=%u way=%u former=%u percent=%u asked=%u wish=%u wishflags=%u may=%u kept=%u sent=%u off=%u error=%u status=%u at=%u\n", c.state, c.ways, c.way,
+                  c.before, c.percent, unsigned(w.any), w.percent, w.flags, unsigned(may), unsigned(kept), c.sent, unsigned(c.off), c.error, c.status, surface6::uptimeMs());
 }
 
 // The battery is nearly empty.
@@ -627,6 +708,7 @@ void SurfaceSAM::run()
                 });
             }
             else askName(link);
+            limitCharge(link);
             lastAC = v.external; lastState = v.state; lastPercent = v.percent;
             failures = 0;
             const unsigned order = __atomic_exchange_n(&fanWanted, 0u, __ATOMIC_RELAXED);

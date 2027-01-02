@@ -110,6 +110,20 @@ int main()
         assert(!r.why && !r.askHealth() && m.healths == (kind < 2));
         finish(m, r);
     }
+    for (int next = 0; next < 2; ++next) {
+        // Asked in which state it is, it says nothing for two seconds. The answer comes in the middle of the next question, which is not mixed up with it.
+        Machine m;
+        R r(m);
+        start(m, r);
+        unsigned now = 9;
+        m.lazy = m.told = true;
+        assert(r.askState(now) == R::Silent && now == 9 && !r.why);
+        m.lazy = m.told = false;
+        if (next) { m.stateNow = 3; assert(!r.askState(now) && now == 3); } else assert(r.askHealth() && !r.healthCame() && r.healthCame() && !r.blind());
+        assert(!r.askState(now));
+        works(m, r);
+        finish(m, r);
+    }
     {
         // Nothing but this page can be asked for, and nothing else can go to its place.
         Machine m;

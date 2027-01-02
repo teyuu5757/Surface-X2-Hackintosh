@@ -230,7 +230,10 @@ void SurfaceNVMe::rest()
     const int link = __atomic_load_n(&diskLink, __ATOMIC_RELAXED), wish = __atomic_load_n(&diskRest, __ATOMIC_RELAXED);
     if (link != links) {
         links = link;
+        uint32_t w[7];
+        reader.substates(w);
         platform.line("Surface M61 disklink rests=%u why=%u\n", unsigned(link), reader.linkRest(link));
+        platform.line("Surface M61 disksubstates portcan=%x portone=%x porttwo=%x diskcan=%x diskone=%x disktwo=%x ltr=%x\n", w[0], w[1], w[2], w[3], w[4], w[5], w[6]);
     }
     if (const int memory = __atomic_load_n(&diskMemory, __ATOMIC_RELAXED); memory != lends && reader.lent) { lends = memory; lend(false); }
     using surface6::Shared;
@@ -240,6 +243,7 @@ void SurfaceNVMe::rest()
     const int to = !wish || surface6::uptimeMs() < 60000 ? Reader::Awake : wish == 3 || (wish == 1 && !battery) ? Reader::Light : Reader::Deep;
     if (to == rests) return;
     rests = to;
+    nap.works(surface6::uptimeUs(), light, deep);            // what has been until now was with the old times
     const unsigned rc = reader.rest(unsigned(to));
     reader.after(rc ? unsigned(Reader::Awake) : unsigned(to), light, deep);
     // The first state in which it rests, and the deepest: microseconds to go there and to come back.
@@ -358,12 +362,12 @@ bool SurfaceNVMe::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_disk_rest);
     sysctl_register_oid(&sysctl__debug_surface_disk_memory);
     sysctl_register_oid(&sysctl__debug_surface_disk_look);
-    __atomic_store_n(&inside, this, __ATOMIC_RELEASE);
-    sysctl_register_oid(&sysctl__debug_surface_disk_now);
     surface6::HealthNote::begin();
     // The card's driver may already be on its way.
     if (platform.find(0)) expect();
     if (!surface6::launch<SurfaceNVMe, &SurfaceNVMe::run>(this)) { board.over(); return false; }
+    __atomic_store_n(&inside, this, __ATOMIC_RELEASE);
+    sysctl_register_oid(&sysctl__debug_surface_disk_now);
     registerService();
     return true;
 }
