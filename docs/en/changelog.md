@@ -8,6 +8,26 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.5 (2027-01-02)
+
+**A restart in order is no longer taken for a crash, and the disk is written less at rest.**
+
+- **Repaired: a mistake that could leave the processors slow for good.** At the first start of a new version the driver writes a word to the disk before it raises the clock of the second group of cores (up to 4.03 GHz), and turns it into "works" after a minute. If the machine was restarted in order within that minute, every later start believed that the last one had crashed, and that version never governed the second group again. Now the word also becomes "works" when the system goes down in order, once the clocks have been checked. After a real crash the word stays as before. The same version then tries once more, and gives up for good only if it stops at the same step again.
+- **This happened in 1.1.4.** From its second start on, the second group did not follow our clock rule, and heavy work was slower. Figures of processors and power that were measured in 1.1.4 after that cannot be compared with other versions. A machine that had run for a minute before its first restart was not affected.
+- **The internal disk had the same mistake, repaired as well.** It only mattered when macOS was started from another disk and restarted within 20 seconds.
+- **The drivers' journal writes far less once its first file is full.** States that were repeated every few seconds are written only when they change, and otherwise every five minutes at most. Each later file should hold about 5 hours (an estimate), before it was about 17 minutes. The first file is exactly as before.
+- **The neural engine service gives each network a space of its own.** Before, all networks shared one, and some left something in it that kept others from being loaded.
+- **The internal interface that AirDrop uses no longer counts as a second Wi-Fi.** The list of network ports had two of them, a real Mac has one. By the source AirDrop is not affected; nobody has tried it yet.
+- **Pictures can be scaled to the whole panel; off for now.** This is for "Larger Text" and "More Space" in System Settings. The GPU does it while it copies the picture. How sharp it is and where the pointer stands has to be looked at on the machine first. How much of the panel a smaller picture takes is the system's word: if it wants all of it the picture is scaled, otherwise it stands in the middle as before.
+- **Two power switches are gone: `debug.surface_calm` of 1.1.4 and `debug.surface_gpu_desk` of 1.1.0.** Both were off anyway. Measured on the machine, neither saved power, because a moving wallpaper did not meet their conditions. The control center's low power mode is not affected.
+- [Measured] The case that went wrong in 1.1.4, tried on purpose: 7 seconds into the first start the processors' note still said "being tried", and the machine was restarted in order at once. At the next start the note said "works", and both groups of cores were governed.
+- [Measured] At the first trial start the GPU's completion interrupt was taken for useless and given up by mistake. The driver then looks by itself all the time; pictures are not affected. The cause is that the driver counted one job too few while it changed rings, not a dead interrupt, and earlier versions have it too. With the note removed the interrupt worked at the next start and at the two after it. To be repaired in the next version.
+- [Measured] Once, while films were opened half a second apart, the video unit reported an error. It came back by itself after about 9 seconds, but the test program went on waiting and had to be ended. The same test was fine in a later start. Nothing of the video part changed in this version; the cause is being looked for.
+- [Measured] The list of network ports has one Wi-Fi only. AirDrop's interface is running.
+- [Measured] 240 pictures all correct and none late, Live Text correct, all 41 kinds of drivers there, memory complete, no crash, confirmed.
+- Not known: how long the later journal files really last, none has been filled yet. AirDrop has not been tried with another device. Scaled pictures have not been looked at on the machine. The internal disk's case has not been reproduced on the machine.
+- [Host] 85 groups of tests pass.
+
 ## 27.3-1.1.4 (2027-01-02)
 
 **Networks with several shapes are calculated in the one the program asks for, and the drivers' journal goes on until the machine is shut down.**
