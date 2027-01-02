@@ -29,6 +29,8 @@ EASE_SIZES = ("under 25 %", "25-40", "40-55", "55-70", "70-85", "85-100", "100-1
 EASE_ENDS = ("0-1", "1-2", "2-3", "3-4", "4-5", "5-6", "6-7", "7-8")
 EASE_KINDS = (("ruled", "at the rule's clock"), ("eased", "at a lower one"), ("shared", "while programs have the GPU work"))
 OFF_STATES = ("as ever, it stays on", "on trial, after %(us)d us", "in use, after %(us)d us", "given up for this start", "a rehearsal, it stays on")
+OFF_WAITS = ("the clock", "a clock that could not be set", "the trial of the clock", "the trial of the rings", "the trial of the interrupt (four minutes on the first start of a version)", "a pause")
+OFF_KINDS = ("a vote of the thread", "of the interrupt", "the fence", "a change of rings", "not of the part that goes off")
 OFF_WHY = ("", "for there is no word on the disk", "for the machine ended the last time that it was on", "for its firmware refuses", "for its firmware did not answer", "for registers were not as before",
            "for the GPU had to be started anew", "for somebody came to a register without a vote")
 NEED_KINDS = (("full", "at the highest clock"), ("low", "at a lower one"), ("fullshared", "at the highest clock beside programs"), ("lowshared", "at a lower one beside programs"))
@@ -95,7 +97,8 @@ def journal(data):
             found["ease"].append({key: numbers(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
         elif rest.startswith("off "):         # since 27.3-1.1.10: a GPU that switches itself off (GpuOff.h)
             row = dict(part.split("=", 1) for part in rest[4:].split())
-            found["off"].append({key: value if key == "note" else int(value, 16 if key in ("refusedat", "unlikeat", "was", "is", "napwhy") else 10) for key, value in row.items()})
+            found["off"].append({key: value if key == "note" else numbers(value) if key == "passed" else int(value, 16 if key in ("refusedat", "unlikeat", "was", "is", "napwhy", "waits") else 10)
+                                 for key, value in row.items()})
         elif rest.startswith(("pictures ", "would ")) and found["ease"]:       # since 27.3-1.1.7 in lines of their own behind it
             name, _, parts = rest.partition(" ")
             row = {key: numbers(value) for key, value in (part.split("=", 1) for part in parts.split())}
@@ -267,6 +270,11 @@ def main(arguments):
             print("    taken down %(naps)d times, %(napms)d ms in all; %(napdown)d us for the way down and %(napup)d us for the way up, at the most" % row)
             if row.get("napwhy"):
                 print("    it went wrong there: %x" % row["napwhy"])
+        if row.get("waits"):
+            print("    what was asked for waits for " + ", ".join(what for bit, what in enumerate(OFF_WAITS) if row["waits"] >> bit & 1))
+        if sum(row.get("passed", [])):
+            print("    registers, by what let them through: " + ", ".join("%s %d" % pair for pair in zip(OFF_KINDS, row["passed"])) + (
+                "; compared %d times, %d times not as before" % (row["compares"], row["unequal"]) if row["compares"] else ""))
         if row["refused"]:
             print("    %d ACCESSES WITHOUT A VOTE, the last a %s of %x" % (row["refused"], "write" if row["refusedat"] >> 31 else "read", row["refusedat"] & 0x7fffffff))
         if row["unlike"]:

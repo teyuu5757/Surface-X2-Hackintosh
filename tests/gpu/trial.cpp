@@ -1130,7 +1130,7 @@ static void recovery() {
 // The GPU switches itself off between two pictures (GpuOff.h). In every case the model stops at a look at a register of a part that is off, and the service goes on to its end afterwards.
 static void offs() {
     using O=OffState;
-    enum Case {Goes,Refuses,Silent,Loses,Trespass,Hangs,HangsDeaf,DeafWatch,LeavesDark,LeavesDeaf,NoDisk,DiedLast,SwitchedOff,Changed,NeverDark,Busy,Rehearse,RehearseHang,RehearseThenReal,Cases};
+    enum Case {Goes,Refuses,Silent,Loses,Trespass,Hangs,HangsDeaf,DeafWatch,LeavesDark,LeavesDeaf,NoDisk,DiedLast,SwitchedOff,Changed,NeverDark,Busy,Rehearse,RehearseHang,RehearseThenReal,RehearseMoves,Cases};
     for (unsigned how=0;how<Cases;how++) {
         Pool pool{};
         Bus bus(pool);
@@ -1141,6 +1141,7 @@ static void offs() {
         bus.offTest=how==Refuses ? 2:how==Silent ? 3:1;
         bus.offAnswer=how==NoDisk ? O::NoNote:how==DiedLast ? O::Died:0;
         if (how==Loses) bus.loses=0x62;
+        bus.most=how>=Rehearse ? 6000:400;
         unsigned began=0, refused=0;
         bool worked=false;
         bus.display=[&] {
@@ -1164,8 +1165,18 @@ static void offs() {
                 if (how==Changed) bus.offWished=1000;
             }
             if (how==DeafWatch && bus.turns==1) bus.deaf=true;       // from the first look on, when it has just come back
-            if (how==Rehearse && n==300) {assert(t.off.state==O::Rehearsal && t.off.us==1 && !bus.turns && bus.guard.refused==2 && !bus.dark);bus.offWished=0;}
+            if (how==Rehearse && n==5500) {assert(t.off.compares==17 && !t.off.tries && t.off.holds==17 && bus.guard.passed[OffGate::Thread]>1000 && bus.guard.passed[OffGate::Handler]>50 && bus.guard.passed[OffGate::Fence]>50 && t.off.state==O::Rehearsal && t.off.us==1 && !bus.turns && bus.guard.refused==2 && !bus.dark);bus.offWished=0;}
             if (how==RehearseThenReal && n==300) bus.offWished=300;
+            if (how==RehearseMoves && n%700==0) bus.regs[0xe11]^=2;
+            if (how>=Rehearse && n%50==20) {
+                // Somebody else's work meanwhile: a job, and its interrupt.
+                bus.wr(0x807,bus.regs[0x807]);
+                const unsigned held=t.offAlive();
+                assert(held==(t.off.state==O::Rehearsal ? 2u:1u) && bus.regs[0x1f7e4]==(held==2));
+                (void)bus.rd(0x6a);
+                if (held==2) t.offDone();
+                assert(!bus.guard.votes && !bus.guard.handlers && !bus.regs[0x1f7e4]);
+            }
             if (n==399) {
                 if (how==LeavesDark || how==LeavesDeaf) {if (!bus.dark) assert(bus.collapse());bus.deaf=how==LeavesDeaf;}
                 else if (bus.dark) bus.light();
@@ -1205,6 +1216,7 @@ static void offs() {
         // Nothing is told to the GMU, and nobody is stopped.
         case Rehearse: assert(marks.empty() && o.state==O::Not && !bus.turns && !bus.offs && !o.held);break;
         case RehearseThenReal: assert(marks=="-" && o.state==O::Ended && o.why==O::NoVote && !bus.turns && !bus.offs);break;
+        case RehearseMoves: assert(marks.empty() && o.state==O::Rehearsal && o.compares==17 && o.tries>2 && o.tries<17 && o.unlikeAt==0xe11 && !bus.guard.refused && !bus.turns);break;
         case RehearseHang: assert(marks.empty() && o.state==O::Rehearsal && bus.revivals==1 && !bus.turns);break;
         }
     }
@@ -1243,7 +1255,7 @@ static void offs() {
         for (int us:{0,1,2,100,300,20000}) assert(OffState::allowed(us));
         for (int us:{-1,3,99,20001}) assert(!OffState::allowed(us));
     }
-    puts("PASS a GPU that switches itself off: every look at it is held first, and nineteen ways it may go");
+    puts("PASS a GPU that switches itself off: every look at it is held first, and twenty ways it may go");
 }
 // The whole GPU goes down for a dark display (GpuOff.h, slumber).
 static void naps() {

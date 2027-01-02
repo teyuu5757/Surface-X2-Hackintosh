@@ -377,18 +377,19 @@ template<class IO, class Pool> struct Trial {
     unsigned offAlive() {
         const unsigned how=io.guard.read(io.guard.on);
         if (!how) return 1;
-        if (how==OffGate::Rehearsed) {io.guard.vote(true);return 2;}
         io.wr(0x1f7e4,1);
         for (unsigned i=0;i<100;i++) {
-            if (!io.rd(0x23b10) && !(io.rd(0x1f7e8)&3)) {io.guard.vote(true);return 2;}
+            if (!io.rd(0x23b10) && !(io.rd(0x1f7e8)&3)) {io.guard.hand(true);return 2;}
             io.delay(1);
         }
-        io.wr(0x1f7e4,0);
         __atomic_add_fetch(&off.closed,1u,__ATOMIC_RELAXED);
+        // In the rehearsal it is on all the same, and that the fence said otherwise is the finding.
+        if (how==OffGate::Rehearsed) {io.guard.hand(true);return 2;}
+        io.wr(0x1f7e4,0);
         return 0;
     }
     // The gate may have been opened in between; the vote is given back all the same.
-    void offDone() {io.guard.vote(false);io.wr(0x1f7e4,0);}
+    void offDone() {io.guard.hand(false);io.wr(0x1f7e4,0);}
     bool stageMemory() {
         if (!mem.build()) return false;
         q.init(mem.at(hfi));
@@ -705,32 +706,41 @@ template<class IO, class Pool> struct Trial {
     bool offLook() {
         const unsigned now=io.ticks();
         if (io.guard.read(io.guard.on)==OffGate::Guarded) offWatch(now);
+        if (off.state==OffState::Rehearsal) offRehearse(now);
         const unsigned want=off.state==OffState::Ended ? 0:io.offWish(off.us);
+        off.waiting=false;
         if (want==off.us) {offAsked=0;return true;}
+        // The rehearsal changes nothing for the GPU, nor does the word that it may sleep in the dark. So these wait for nobody.
+        if (off.state==OffState::Rehearsal) {(void)offEnd();off.state=OffState::Not;offAsked=0;return true;}
+        if (want==OffState::rehearse && !off.us) {
+            off.state=OffState::Rehearsal;off.us=want;off.compares=off.tries=0;offAsked=0;
+            io.guard.store(io.guard.on,OffGate::Rehearsed);
+            return true;
+        }
+        if (off.us==OffState::slumber) {off.state=OffState::Not;off.us=0;(void)io.offNote('+',0);return true;}
+        if (want==OffState::slumber && !off.us) {
+            if (offFirst(want)) {off.state=OffState::On;off.us=want;napNeed=napLeast;napQuiet=0;}
+            return true;
+        }
+        off.waiting=true;
         if (!offAsked) {offAsked=offQuiet=now|1;return true;}
-        // A picture that is late because of this is late once. So it waits for a tenth of a second without work, but not for ever where something is always being drawn.
+        // A picture that is late because of this is late once. So it waits for a tenth of a second without work, or for two seconds where something is always being drawn. But never into a job: that one
+        // would have to begin anew, so while somebody calculates without a pause it waits for him, however long he takes.
         const bool busy=turnip::pending();
         if (busy) offQuiet=now|1;
         const unsigned waited=now-offAsked;
         if (off.state==OffState::Ended ? busy && waited<1000000:busy || (now-offQuiet<100000 && waited<2000000)) return true;
         offAsked=0;
-        if (off.state==OffState::Rehearsal) {(void)offEnd();off.state=OffState::Not;return true;}
-        if (want==OffState::rehearse && !off.us) {
-            off.state=OffState::Rehearsal;off.us=want;
-            io.guard.store(io.guard.on,OffGate::Rehearsed);
-            return true;
-        }
-        if (want==OffState::rehearse) return offTurn(0);
-        if (off.us==OffState::slumber) {off.state=OffState::Not;off.us=0;(void)io.offNote('+',0);return true;}
-        if (want==OffState::slumber && off.us) return offTurn(0);
-        // The word is on the disk before GX goes off for the first time. If it is still there at a later start, the machine ended meanwhile.
-        if (want && !off.us) {
-            // Nor after a rehearsal that has found somebody without a vote.
-            if (io.guard.read(io.guard.refused)) {offFail(OffState::NoVote);return true;}
-            if (const unsigned why=io.offNote('?',want)) {off.state=OffState::Ended;off.why=why;return true;}
-        }
-        if (want==OffState::slumber) {off.state=OffState::On;off.us=want;napNeed=napLeast;napQuiet=0;return true;}
-        return offTurn(want);
+        if (want && !off.us && !offFirst(want)) return true;
+        return offTurn(want<OffState::least ? 0:want);      // first back to what it was
+    }
+    // The word is on the disk before GX goes off for the first time. If it is still there at a later start, the machine ended meanwhile.
+    bool offFirst(unsigned want) {
+        // Not after a rehearsal that has found somebody without a vote.
+        if (io.guard.read(io.guard.refused)) {offFail(OffState::NoVote);return false;}
+        const unsigned why=io.offNote('?',want);
+        if (why) {off.state=OffState::Ended;off.why=why;}
+        return !why;
     }
     bool offTurn(unsigned want) {
         offWanted=want;
@@ -799,6 +809,16 @@ template<class IO, class Pool> struct Trial {
         io.wr(0x1f994,1u<<31);
         drain.afterDrop=io.rd(0x3c46);
         return drain.afterDrop!=~0u && waitIdle() && faultFree() && idleBus() && faultFree() && sleepGmu() && collapsed() && stoppedBus() && faultFree();
+    }
+    // What offWatch() does when GX has been off, while it is on for certain. A register that differs here changes by itself, and would be taken for one that was lost.
+    static constexpr unsigned offChecks=17;
+    unsigned offCheckAt=0;
+    void offRehearse(unsigned now) {
+        if (off.compares>=offChecks || turnip::pending() || (off.compares && now-offCheckAt<1000000) || !offHold()) return;
+        offCheckAt=now;
+        if (!offCompare(!off.compares)) ++off.tries;
+        ++off.compares;
+        offLet();
     }
     void offWatch(unsigned now) {
         off.look((io.rd(0x1f7e8)&3)!=0,now);
