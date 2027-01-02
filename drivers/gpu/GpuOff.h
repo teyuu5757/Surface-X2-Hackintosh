@@ -65,7 +65,8 @@ struct OffState {
     enum State : unsigned {Not,Trying,On,Ended,Rehearsal};  // TRYING until GX has been off and everything was there again; ENDED: not again in this start
     // NONOTE: no word on the disk, no trial; DIED: the last time that it was on, this machine ended without a word; REFUSED, NOANSWER: the GMU's firmware; DIFFERS: registers were not as before; HUNG: the GPU
     // had to be started anew; NOVOTE: somebody came to a register without one; UNPROVEN: in a minute there was no pause in which the registers could be compared, and that is not taken for a good sign.
-    enum Why : unsigned {None,NoNote,Died,Refused,NoAnswer,Differs,Hung,NoVote,Unproven};
+    // GONE: the GPU did not come back at all, and no program has one any more in this start.
+    enum Why : unsigned {None,NoNote,Died,Refused,NoAnswer,Differs,Hung,NoVote,Unproven,Gone};
     static constexpr unsigned rehearse=1, slumber=2, least=100, most=20000;
     static constexpr bool allowed(int us) {return !us || us==int(rehearse) || us==int(slumber) || (us>=int(least) && us<=int(most));}
     unsigned state=Not, why=None;
@@ -83,13 +84,46 @@ struct OffState {
     // Page faults of the GPU while GX may go off, and where the last one was; rounds of the service that found one, however many it was. 27.3-1.1.14 to 1.1.17 had them at 0x10140, in the read-only zeros
     // at the beginning: one half of the CP wrote time stamps to a record that it had never heard of (turnip/hardware/0011).
     unsigned faults=0, faultAt=0;
+    unsigned steady=0;                              // how often it was left on because pictures were tight (GpuEase.h, Pictures::tight), and for how long in all
+    uint64_t steadyUs=0;
     unsigned relit=0;                               // those that were the first after the display had been dark, as it is in a sleep of the machine
     // How long a job found the GPU waking: so many up to each of wakeTo, and the last beyond all. TALKED: of those of half a millisecond and more, before how many its firmware had been told
     // something since the last job's end, a row of the clock for the most part; LATERESTED: how long there had been no job before them, in all. RESTED: how long it was off, in microseconds: from the end of the last job to the next one, less the time after which it goes.
     static constexpr unsigned wakeSteps=8, wakeTo[wakeSteps-1]={150,200,250,300,500,1000,2000};
     unsigned wakeIn[wakeSteps]={}, talked=0;
     uint64_t rested=0, lateRested=0;
+    // Where the time of a wake goes. PARTS, in microseconds, the quick ones and those of half a millisecond and more apart: until the GMU had left its rest of GX; from there until GX had power; from there until
+    // the job's word was taken. And in SLOWGAP how long after the last slow one a slow one came, up to each of gapTo in milliseconds: what comes at a fixed distance has a cause that does. On 27.3-1.1.16 and
+    // 1.1.17 one wake in a hundred took 1.0 to 1.83 ms and hardly any between 0.5 and 1, two or three a second beside a film, however long the GPU had been off.
+    static constexpr unsigned slow=500, gapSteps=8, gapTo[gapSteps-1]={20,50,100,200,300,400,1000};
+    uint64_t parts[2][3]={};
+    unsigned slowGap[gapSteps]={}, slowAt=0;
+    void woke(unsigned us,unsigned left,unsigned lit,unsigned now) {
+        const auto add=[](auto &to,unsigned n) {__atomic_add_fetch(&to,n,__ATOMIC_RELAXED);};
+        if (left>us) left=us;
+        if (lit>us) lit=us;
+        if (lit<left) lit=left;                     // both had happened when somebody looked first
+        auto &p=parts[us>=slow];
+        add(p[0],left);add(p[1],lit-left);add(p[2],us-lit);
+        if (us<slow) return;
+        if (slowAt) {
+            unsigned n=0;
+            while (n<gapSteps-1 && now-slowAt>=gapTo[n]*1000) ++n;
+            add(slowGap[n],1);
+        }
+        slowAt=now ? now:1;
+    }
     bool waiting=false;                             // for a pause, to begin or to end
+    // 27.3-1.1.19. By itself, as long as nobody has written debug.surface_gpu_off: first a rehearsal, once the desktop has been there for a while, and only if that is clean it goes off in earnest. CLEAN: so many
+    // comparisons without a difference behind the first, nobody without a vote, and somebody let through at each of the three gates, for otherwise it says nothing.
+    enum Self : unsigned {Nothing,Waits,Rehearses,Clean,Unclean};
+    static constexpr unsigned usual=300, selfCompares=5, selfPictures=60, selfSettled=15000000;
+    unsigned self=Nothing;
+    unsigned changes=0;                             // how often it was let go off again without a new start of the GMU
+    // Starts of the GMU and the GPU, behind the first, that failed: how many, and of the last one what it was for (Trial::Revival), how far it came, and what was waited for: the stage and its part, the register
+    // and what it read; then the step of the core and its code.
+    struct {unsigned count=0,why=0,step=0,stage=0,sub=0,reg=0,raw=0,core=0,code=0;} bad;
+    void failed(unsigned for_,unsigned step,unsigned stage,unsigned sub,unsigned reg,unsigned raw,unsigned core,unsigned code) {bad={bad.count+1,for_,step,stage,sub,reg,raw,core,code};}
     unsigned compared=0, tries=0;                   // ENTRIES at the last comparison; comparisons in a row that found a difference
     unsigned naps=0, napMs=0, napDown=0, napUp=0;   // the whole GPU: how often, how long in all, and microseconds for the way down and the way up, each at the most
     unsigned napWhy=0;                              // what went wrong: DrainState's reason, bit 8 once GX had been let go, from bit 12 on the recovery's last step, from bit 16 on that of the GMU's start
@@ -116,6 +150,20 @@ struct OffNote {
         for (unsigned i=0;i<OffGate::Kinds;i++) passed[i]=OffGate::read(g.passed[i]);
         refused=OffGate::read(g.refused);refusedAt=OffGate::read(g.refusedAt);
         wakes=w.count;wakeSum=w.sum;wakeMost=w.most;
+    }
+    // The same for the journal, whose lines are short (diagnostics/Journal.h): on average, by OffState::parts.
+    static int printWakes(char *text,size_t size) {
+        const OffState &s=last;
+        unsigned quick=0,slow=0;
+        for (unsigned i=0;i<OffState::wakeSteps;i++) (i && OffState::wakeTo[i-1]>=OffState::slow ? slow:quick)+=s.wakeIn[i];
+        const auto mean=[&](unsigned which,unsigned part) {const unsigned n=which ? slow:quick;return n ? unsigned(s.parts[which][part]/n):0u;};
+        return snprintf(text,size,"quickus=%u,%u,%u slowus=%u,%u,%u slowgap=%u,%u,%u,%u,%u,%u,%u,%u steady=%u steadyms=%u",mean(0,0),mean(0,1),mean(0,2),mean(1,0),mean(1,1),mean(1,2),
+            s.slowGap[0],s.slowGap[1],s.slowGap[2],s.slowGap[3],s.slowGap[4],s.slowGap[5],s.slowGap[6],s.slowGap[7],s.steady,unsigned(s.steadyUs/1000));
+    }
+    static int printStarts(char *text,size_t size) {
+        const auto &b=last.bad;
+        return snprintf(text,size,"self=%u changes=%u failed=%u failwhy=%u failstep=%u failstage=%u failsub=%u failreg=%x failraw=%x failcore=%u failcode=%x gone=%u",last.self,last.changes,b.count,b.why,b.step,b.stage,b.sub,b.reg,b.raw,
+            b.core,b.code,unsigned(last.why==OffState::Gone));
     }
     static int print(char (&text)[room]) {
         const OffState &s=last;

@@ -97,8 +97,8 @@ static IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*handler)(void *
     attached.line=line;++attached.times;attached.handler=handler;*readback=attached.readback;
     return attached.answer;
 }
-static unsigned lineWish=1, mostWish=9, easeWish=0, offWished=0;
-static int lineNow=-1;
+static unsigned lineWish=1, mostWish=9, easeWish=0, offWished=0, offHand=0;
+static int lineNow=-1, offSteadyWished=1;
 // What everybody may read (GpuNote.h).
 struct GpuNote {
     static inline unsigned mhz,top,busy;
@@ -113,6 +113,8 @@ struct Driver {
     static unsigned looks;
     static int temperature() {++looks;return celsius;}
     struct {unsigned lines=0;void line(const char *,...) {++lines;} void flush() {}} journal;
+    bool isLater=false;
+    bool later() const {return isLater;}
     OffGate guard;
     struct Sensors {bool open(unsigned,unsigned) {return true;} unsigned get(unsigned) {return 0;}} heat,heatRom;
     Broker *broker=nullptr;
@@ -488,6 +490,26 @@ int main() {
                 o.us=1;assert(!waits());o.us=0;o.state=OffState::Ended;assert(!waits());o.state=OffState::Not;offWished=0;assert(!waits());offWished=300;
                 o.waiting=true;n.d.line.note.state=n.d.rings.state='+';n.d.ladder.trying=0;assert(waits()==32);
             }
+            // Not in the performance mode, whether it is on or not; a rehearsal and the rest in the dark cost nobody anything.
+            {
+                surface6::Shared modes{};auto *const had=surface6::shared;
+                modes.external=1;surface6::shared=&modes;
+                for (const unsigned mode:{2u,0u,1u,2u}) {
+                    modes.wantedMode=mode;
+                    assert(surface6::Shared::mode(&modes)==mode);
+                    for (const unsigned wish:{1u,2u,100u,300u}) {offWished=wish;for (const unsigned now:{0u,300u}) assert(n.d.offWish(now)==(mode==surface6::Shared::Performance && wish>=100 ? 0:wish));}
+                }
+                surface6::shared=had;
+            }
+            // What the GMU hears at its first start: nothing if nothing is wished for, or if this version has ended the machine with it.
+            for (const unsigned wish:{0u,1u,2u}) {offWished=wish;assert(!n.d.offFirstTold());}
+            offWished=300;
+            for (const char *word:{"","+300","-300","?300"}) {
+                if (*word) disk[Driver::offFile]=std::string(word)+std::string(8-strlen(word),0);else disk.erase(Driver::offFile);
+                assert(n.d.offFirstTold()==(*word=='?' ? 0u:300u));
+            }
+            disk.erase(Driver::offFile);
+            assert(Driver::offBySelf());offHand=1;assert(!Driver::offBySelf());offHand=0;
             offWished=0;assert(!n.d.offWish(0) && !n.d.offWish(300));
             assert(!disk.count(Driver::offFile) && !n.d.offNote('?',20000) && disk[Driver::offFile].substr(0,6)=="?20000");
             assert(!n.d.offNote('+',0) && disk[Driver::offFile][0]=='+' && !n.d.offNote('?',300) && !n.d.offNote('-',300) && disk[Driver::offFile][0]=='-' && !n.d.offNote('?',300));
@@ -499,9 +521,11 @@ int main() {
             OffState o;n.d.offMark=0;
             const unsigned had=n.d.journal.lines,from=surface6::upMs;
             n.d.offSay(o);n.d.offSay(o);assert(n.d.journal.lines==had);
-            o.state=OffState::On;o.us=300;n.d.offSay(o);n.d.offSay(o);assert(n.d.journal.lines==had+1 && OffNote::wakeMost==55);
-            surface6::upMs+=59999;n.d.offSay(o);assert(n.d.journal.lines==had+1);surface6::upMs+=1;n.d.offSay(o);assert(n.d.journal.lines==had+2);
-            o.state=OffState::Ended;o.why=OffState::Hung;o.us=0;n.d.offSay(o);surface6::upMs+=70000;n.d.offSay(o);assert(n.d.journal.lines==had+3);
+            o.state=OffState::On;o.us=300;n.d.offSay(o);n.d.offSay(o);assert(n.d.journal.lines==had+3 && OffNote::wakeMost==55);      // three lines each time
+            surface6::upMs+=59999;n.d.offSay(o);assert(n.d.journal.lines==had+3);surface6::upMs+=1;n.d.offSay(o);assert(n.d.journal.lines==had+6);
+            // Every ten minutes once the first file of the journal is full.
+            n.d.isLater=true;surface6::upMs+=599999;n.d.offSay(o);assert(n.d.journal.lines==had+6);surface6::upMs+=1;n.d.offSay(o);assert(n.d.journal.lines==had+9);n.d.isLater=false;
+            o.state=OffState::Ended;o.why=OffState::Hung;o.us=0;n.d.offSay(o);surface6::upMs+=70000;n.d.offSay(o);assert(n.d.journal.lines==had+12);
             surface6::upMs=from;
             // The desktop goes and comes back, or the machine goes down behind it: that is no end without a word.
             assert(!n.d.offNote('?',300));

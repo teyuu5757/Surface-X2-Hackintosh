@@ -62,8 +62,9 @@ struct Bus {
     void (*let)(void *);
     uint32_t (*alive)(void *);
     void (*done)(void *);
-    // A job has found it off: how long until it took the job, and how long it had had none before, in microseconds. On the thread that hands the job in, with the rings locked. May be null.
-    void (*woke)(void *,uint32_t us,uint32_t rested);
+    // A job has found it off: how long until it took the job, and how long it had had none before, in microseconds. LEFT, LIT: when it was first seen that the GMU had left its rest, and that GX had
+    // power; US if neither was before. On the thread that hands the job in, with the rings locked. May be null.
+    void (*woke)(void *,uint32_t us,uint32_t rested,uint32_t left,uint32_t lit);
 };
 
 struct Setup {
