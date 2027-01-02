@@ -86,7 +86,7 @@ struct Turnip {
         bool armed=false;
     } pace;
     /* A program's job after a rest (handed): when the last one came, whether the service thread has not taken note yet, how often. */
-    struct {uint64_t last=0;uint32_t count=0;} lift;
+    struct {uint64_t last=0,from=0;uint32_t count=0;} lift;
     /* Writes that the GMU has dropped because the GPU was off (fenceStatus): since when this one is given again, and what has come of them. */
     struct {uint64_t from=0;uint32_t rested=0;turnip::Wakes all{};} wake;
     uint64_t ended=0;                                   /* when a job's end was noticed the last time */
@@ -384,8 +384,10 @@ void noticed()
  * Until 27.3-1.1.12 the rest was that of all programs together. Beside a film, which hands in jobs all the time, nobody's first job ever came after one (measured: half a millisecond took 1.5 to 2.0). */
 void handed(uint64_t rested)
 {
-    __atomic_store_n(&g->lift.last,GpuNow(),__ATOMIC_RELEASE);
+    const uint64_t now=GpuNow();
+    __atomic_store_n(&g->lift.last,now,__ATOMIC_RELEASE);
     if(rested<GpuNsToAbs(turnip::RestNs))return;
+    __atomic_store_n(&g->lift.from,now,__ATOMIC_RELEASE);
     add(g->lift.count);
     g->nap.call();
 }
@@ -837,6 +839,12 @@ void rest(uint32_t ms)
     g->nap.rest(ms);
 }
 bool lifted() {return g && g->running && g->nap.called();}
+bool calling() {return g && g->running && g->nap.calling();}
+uint32_t sinceLift()
+{
+    const uint64_t from=g?__atomic_load_n(&g->lift.from,__ATOMIC_ACQUIRE):0,now=GpuNow();
+    return from && now>from?uint32_t(GpuAbsToNs(now-from)/1000):0;
+}
 uint32_t lifts() {return g?__atomic_load_n(&g->lift.count,__ATOMIC_RELAXED):0;}
 void hurry()
 {

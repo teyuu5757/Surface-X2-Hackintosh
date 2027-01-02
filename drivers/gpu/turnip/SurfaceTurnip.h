@@ -120,6 +120,9 @@ bool round();
 constexpr uint64_t RestNs=150000000;
 void rest(uint32_t ms);
 bool lifted();
+bool calling();                         // the same, but it stays true
+// How long ago, in microseconds, the last job was handed in that called for the clock.
+uint32_t sinceLift();
 uint32_t lifts();                   // how often, since the start
 // 27.3-1.1.7, for GpuEase.h. hurry(): ends the rest the same way, from another thread of the driver's. alone(): microseconds since a program last gave the GPU a job.
 void hurry();
