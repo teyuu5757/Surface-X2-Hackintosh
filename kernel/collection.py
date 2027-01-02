@@ -184,7 +184,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("tests/storage", "VirtBoard.h")
     if port == 3:
         add("drivers/storage", "StorageMapper.inc")
-        add("drivers/usb", "Stream.h Dma.h Resume.h InputHub.inc EndpointZero.h X1EHubResume.hpp")
+        add("drivers/usb", "Stream.h Dma.h Resume.h InputHub.inc EndpointZero.h X1EHubResume.hpp UsbRest.h UsbSupply.h UsbWishes.h UsbRestDriver.h")
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")

@@ -5,6 +5,7 @@
 // Times in simulated ms. review() has what was found in the first version, by name; it is run with the rest.
 #include "../../drivers/usb/UsbRest.h"
 #include "../../drivers/usb/UsbSupply.h"
+#include "../../drivers/usb/UsbWishes.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,6 +32,14 @@ struct Port {
     bool power = true, run = true, halted = false, hush = false, reserved = false;
     unsigned pm = 3, downDelay = 24, haltDelay = 16, upDelay = 12;
     unsigned suspendAt = 0, haltAt = 0, eventAt = 0;
+    // The kernel's part: the highest of its two wishes counts. MOVES: which of them the floor does; ALONE: as until 27.3-1.1.8, the floor by itself; REFUSES: it does not take 2.
+    unsigned wishes[2] = {3, 3}, moves = 0, seenWishes = 0;
+    bool alone = false, refuses = false;
+    unsigned top() const { return wishes[0] > wishes[1] ? wishes[0] : wishes[1]; }
+    void saw() { seenWishes = wishes[0] << 4 | wishes[1]; }
+    void wish(unsigned to) { wishes[0] = wishes[1] = to; settle(); }
+    void settle();
+    int apples(unsigned to);
     unsigned lowers = 0, raises = 0, delivered = 0, writes = 0, reads = 0, why = 0;
     unsigned drop = 0, step = 0, takes = 0, timeouts = 0;
     bool never = false, turns = false;
@@ -160,6 +169,7 @@ struct Machine {
         }
         (&p == &a ? calmA : calmB) = r.rests && r.proven && !r.dead && seen == 2;
         CHECK(p.reserved == p.rest.rests);
+        CHECK(p.rest.rests || p.alone || (p.wishes[0] == 3 && p.wishes[1] == 3));          // as it was found
         CHECK(!p.hush || (p.reserved && !p.owner));
         CHECK(!p.rest.rests || p.rule.rests || p.rule.dead);
     }
@@ -246,13 +256,25 @@ void Port::raise()
     halted = false;
     eventAt = m.time + upDelay;
 }
+void Port::settle()
+{
+    if (top() > 2) suspendAt = 0;
+    else if (pm == 3 && !never && !suspendAt) suspendAt = m.time + downDelay;
+}
 int Port::floor(unsigned to)
 {
+    struct { Port &p; int floor(unsigned v) { return p.apples(v); } void wish(unsigned v) { p.wish(v); } } both{*this};
+    return alone ? apples(to) : surface6::usbFloor(both, to);
+}
+int Port::apples(unsigned to)
+{
     if (!pm) return -1;
+    if (to == 2 && refuses) return -2;
+    wishes[moves] = to;
     if (to == 2) {
         CHECK(m.wanted && reserved && !owner);
         ++lowers;
-        if (!never) suspendAt = m.time + downDelay;
+        settle();
     } else {
         CHECK(to == 3 && !hush);
         suspendAt = 0;
@@ -737,8 +759,40 @@ static void supplies()
       CHECK(n.supply.nominal && n.supply.step.failed && !n.supply.step.proven && n.supply.lows == 1); ++cases; }
 }
 
+// What was measured on the Surface with 27.3-1.1.8, and that it goes now, whichever of the two wishes the floor moves.
+static void wishes()
+{
+    using Why = surface6::UsbWhy;
+    for (unsigned moves = 0; moves < 2; ++moves) {
+        Machine m; m.a.moves = m.b.moves = moves; m.a.alone = m.b.alone = true; m.b.known = true; m.wanted = true; m.run(120000);
+        for (Port *p : {&m.a, &m.b})
+            CHECK(p->rule.failed && p->why == Why::Stays && p->step == Port::Rest::Done && p->pm == 3 && p->on() && !p->writes && !p->rest.rests && p->seenWishes == (moves ? 0x32u : 0x23u));
+        ++cases;
+        Machine n; n.a.moves = n.b.moves = moves; n.b.known = true; n.wanted = true; n.run(120000);
+        CHECK(n.a.hush && n.b.hush && n.a.pm == 2 && n.a.seenWishes == 0x22 && n.a.rule.proven && !n.a.rule.failed);
+        n.a.plug(true); n.run(2000); CHECK(n.a.on() && n.a.wishes[0] == 3 && n.a.wishes[1] == 3 && n.b.hush);
+        n.wanted = false; n.run(2000); CHECK(n.b.on() && n.b.wishes[0] == 3 && n.b.wishes[1] == 3);
+        ++cases;
+    }
+    // One that does not take the floor is not pulled down by the wishes.
+    { Machine m; m.a.refuses = true; m.wanted = true; m.run(60000); CHECK(m.a.why == Why::Stays && m.a.pm == 3 && m.a.seenWishes == 0x33 && !m.a.lowers && m.a.rule.failed); ++cases; }
+    // As the kernel prints them: on the Surface with 27.3-1.1.8, on a Mac's empty controller, on its way, and what is none of it.
+    using W = surface6::UsbWishes;
+#define IS(name, v) "<key>" name "</key><integer size=\"32\" ID=\"7\">" v "</integer>"
+    CHECK(W::all("<dict ID=\"1\">" IS("DevicePowerState", "0x3") IS("CurrentPowerState", "0x3") IS("CapabilityFlags", "0x8000") IS("MaxPowerState", "0x3") IS("DriverPowerState", "0x3") "</dict>") == 0x33f3);
+    CHECK(W::all("<dict>" IS("ChildrenPowerState", "0x2") IS("DevicePowerState", "0x0") IS("CurrentPowerState", "0x2") IS("DriverPowerState", "0x0") "</dict>") == 0x0022);
+    CHECK(W::all("<dict>" IS("DevicePowerState", "0x2") IS("DriverPowerState", "0x2") IS("DesiredPowerState", "0x2") IS("CurrentPowerState", "0x3") "</dict>") == 0x22f2);
+    CHECK(W::all("") == 0xffff && W::all("<key>DevicePowerState</key>") == 0xffff && W::all("<key>DevicePowerState</key><integer>0x</integer>") == 0xffff && W::all("<key>DevicePower") == 0xffff);
+    CHECK(W::of("<dict>" IS("CapabilityFlags", "0x8000") "</dict>", "CapabilityFlags") == W::none);
+#undef IS
+    ++cases;
+}
+
 int main()
 {
+    scenario = "wishes";
+    wishes();
+    scenario = "default";
     looks();
     times();
     faults();

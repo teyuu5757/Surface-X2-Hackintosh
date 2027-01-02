@@ -10,6 +10,7 @@
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSSerialize.h>
 #include <libkern/c++/OSString.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
@@ -143,6 +144,8 @@ public:
     uint32_t XHCI_DESIRED_POWER() override { return 3; }
 #if M5_PORT == 3
     IOReturn setPowerState(unsigned long, IOService *) override;        // UsbRestDriver.h
+    // Both of the wishes that a driver has for itself (UsbWishes.h). The second call is for the driver's own class only.
+    void wish(unsigned long to) { (void)changePowerStateTo(to); (void)changePowerStateToPriv(to); }
 #endif
     uint64_t XHCI_READ64(void *base, uint32_t offset) override
     {

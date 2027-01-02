@@ -5,7 +5,7 @@
 //
 // Who stops the controller: macOS's own driver. It knows four states (0 off, 1 system asleep, 2 suspended, 3 on) and goes to 2 by itself when nothing is plugged in; on a Mac its
 // empty ports are at 2 or 0 for 99 % of the time (read with ioreg, macOS 27.2). Ours said that 3 is the lowest that it may go to. So nothing is halted behind its back: it is told
-// that 2 will do, halts the controller, and from then on knows that it may not use it. Then the PHYs are suspended, as sqlsec's exp/el2-v5 does it for the sleep of a Yoga
+// that 2 will do, and the two wishes that it has of its own go down with that (UsbWishes.h; without them it stayed at 3, 27.3-1.1.8), halts the controller, and from then on knows that it may not use it. Then the PHYs are suspended, as sqlsec's exp/el2-v5 does it for the sleep of a Yoga
 // (patch 0059, BSD-2-Clause-Patent). The way back is the other way round, and takes as long as that driver needs to start the controller.
 //
 // Who says that something is plugged in: not the controller, for it stands. The processor that knows the plugs does (drivers/usb4/PlugLink.h), which has nothing to do with it;
@@ -26,7 +26,8 @@ struct UsbWhy {
     enum : unsigned { Fine, Power, Kind, Busy, Phy, Stays, Turns, Kept, Note, Dead };
 };
 // IO: get(at), set(at, value) in the controller; powered(), its supply and its clock are there; floor(state), the lowest state that macOS's driver may go to, 0 if it was taken;
-// state(), the one it is in; mark(step), true once the word is on the disk, before what the step does; pause(ms).
+// state(), the one it is in; mark(step), true once the word is on the disk, before what the step does; saw(), it is at 2 or will not get there: who wants what
+// is to be kept for the journal now; pause(ms).
 template<class IO> struct UsbRest {
     using Why = UsbWhy;
     static constexpr unsigned core = 0xc110, id = 0xc120, phy2 = 0xc200, phy3 = 0xc2c0;
@@ -73,6 +74,7 @@ template<class IO> struct UsbRest {
             else if (i == 300) why = io.state() == suspended ? Why::Turns : Why::Stays;
             else io.pause(10);
         }
+        io.saw();
         if (!why && !io.mark(Phys)) why = Why::Note;
         // The word took its time.
         if (!why && !(io.state() == suspended && stands())) why = Why::Busy;
