@@ -388,7 +388,7 @@ int main(int argc, char **argv)
             if (scene == Desk::Wallpaper) assert(one.watts < was.watts * .65 && two.watts < was.watts * .4 && one.second < 2300 && one.first < 1000 && two.first < 2300 && two.second < 450);
         }
     }
-    // 27.3-1.1.15. What comes between beside a film on the Surface: most of it is no reason for the other group, and a request for the disk alone is none. It was 73 arrangements a minute and 0.82 W.
+    // 27.3-1.1.17. What comes between beside a film on the Surface: most of it is no reason for the other group, and a request for the disk alone is none. It was 73 arrangements a minute and 0.82 W.
     for (const auto scene : {Desk::Wallpaper, Desk::Drag}) {
         const Worth one = atDesk(1, scene, Desk::Mixed, argc > 1), two = atDesk(2, scene, Desk::Mixed, argc > 1);
         assert(!surface6::QuietNote::of[surface6::CpuQuiet::Disk] && !two.late && two.event <= one.event + 500 && two.most <= one.most + 500);

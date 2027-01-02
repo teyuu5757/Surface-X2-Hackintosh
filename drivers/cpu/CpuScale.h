@@ -254,7 +254,7 @@ private:
 //   One: the faster group alone. A burst needs only its clock, nothing has to move.
 //   All: when that is not enough.
 // Up at once, down when none of the signs has come for CALMMS, and for LITTLEMS before work has to move to the other group.
-// 27.3-1.1.15: on the Surface Little was left 30 to 60 times a minute beside a film, each time for a second or so: 40 requests to the disk in one look, a thread that works for 20 ms. Most of it is over
+// 27.3-1.1.17: on the Surface Little was left 30 to 60 times a minute beside a film, each time for a second or so: 40 requests to the disk in one look, a thread that works for 20 ms. Most of it is over
 // before the other group has begun. So the disk and a thread that works on have to be there in a second look too; they get the clock at once all the same (CpuGovernor).
 struct CpuQuiet {
     enum Who : unsigned { All, One, Little };
@@ -320,7 +320,7 @@ struct DiskWatch {
     static constexpr unsigned few = 4, holdMs = 100, many = 24;
     unsigned seen = 0, last = 0;
     bool hard = false;              // 27.3-1.1.11: MANY in this look. What a film or a page reads by the way is less, and no reason for all cores and the usual clock
-    bool on = false;                // 27.3-1.1.15: and in the one before: only then all cores are worth it
+    bool on = false;                // 27.3-1.1.17: and in the one before: only then all cores are worth it
     bool look(unsigned requests, unsigned nowMs)
     {
         const unsigned more = requests - seen;
