@@ -8,6 +8,23 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.2.0 (2027-01-03)
+
+**The speakers can now be corrected with measured values. The correction is off when this version is installed, and everything sounds as before; it goes on once it has been measured, heard and liked.**
+
+- **New** [tests on the host]:
+  - An equaliser, the polarity and the level of each side. Their values are loaded while the system runs; no new version is needed for them.
+  - A limiter in three bands (divided at 400 Hz and 2500 Hz), so that loud bass no longer turns the voices down with it.
+  - Dither when the sound becomes 16 bits; and the amplifiers' correction of second harmonics can be switched on.
+  - A change of values goes through silence, without a crack. With the picture on its head the corrections go with their speakers.
+- **The protection is as strict as before** [tests on the host]: everything below 120 Hz is still taken out, nothing below 150 Hz is lifted, no other tone by more than 6 dB, the ceiling stays at -0.5 dB and the amplifiers' gain is the same. Values that are not right are refused as a whole.
+- **Repaired** [tests on the host]: the limiter's counter had only 32 bits, so after about a day of sound without a break there was a moment without a limit. That was so since 27.3-0.1.14; now it has 64 bits.
+- **The tool for measuring**: `userspace/soundcheck`. It measures both speakers with the built-in microphones, works the values out on the Mac, measures again to check them, and lets somebody compare old and new without knowing which is which. The recording stays in memory; it is neither kept nor sent.
+- **Measured on the Surface** [one start, a test without sound, eight cases]: 47709 to 47982 frames a second from the microphones, 11 ms as the longest gap while playing, no overload noted by the sound service. The plug-in's version is 1.4.
+- **Not known yet**: this machine's values, and whether the corrected sound is liked. The speakers are small, so there is a limit to the bass that can be won [inferred].
+- **A known problem** [measured, 27.3-1.1.25]: after a sleep of 6 minutes Wi-Fi did not connect; only a restart brought it back. The cause is not found yet. The longest sleep before that was 62 seconds.
+- **Health check** [measured]: no faults, no crash.
+
 ## 27.3-1.1.25 (2027-01-03)
 
 **Repaired: the microphones no longer lose sound, and playing begins without a gap.**
