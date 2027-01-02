@@ -632,6 +632,27 @@ int main()
         assert(m.commands.size() == asked + 2 && m.commands.back() == 0x101 && !r.queue[1].open);
         for (unsigned i = 0; i < 20; ++i) if (r.lane[i].busy) r.free(i);
     });
+    // The same while the disk is in its light or its deep rest, which begins by itself and ends with the first command: 9 and 44 ms by its maker's word. Nobody sleeps, no interrupt comes and no other
+    // processor helps, for none of that is there any more; also with an administrator's question under way, which is left alone.
+    for (const unsigned depth : {unsigned(Reader::Light), unsigned(Reader::Deep)}) for (const bool asked : {false, true}) for (const uint64_t wakes : {9000ull, 44000ull, 2900000ull, 3100000ull})
+        run("last words of one whose disk rests", R::Fine, 11, [&](Machine &m, M6Disk &) { ours(m, good); }, {}, [&](Machine &m, Reader &r) {
+            assert(!r.rest(depth) && m.restOn && (m.restTable[3] != 0) == (depth == Reader::Deep));
+            if (asked) { m.lazy = m.told = true; assert(r.askHealth()); }
+            m.sleepy = m.stands = true;
+            m.wakes = wakes;
+            auto *data = static_cast<uint8_t *>(m.buffer) + R::dataAt;
+            const uint64_t from = m.us;
+            assert(r.settle(2000000) && m.us - from < 1000);                // nothing is under way: no time is lost
+            memset(data, 7, 256 * 512);
+            const bool good_ = [&] { if (asked) m.told = false; return r.last(good[2].first + 4096, 256, 3000000); }();
+            assert(good_ == (wakes < 3000000) && m.us - from >= (good_ ? wakes : 3000000u) && m.us - from < 3200000);
+            if (good_) for (unsigned i = 0; i < 256; ++i) assert(m.sector(good[2].first + 4096 + i)[17] == 7);
+            // Awake now: the next ones take no time.
+            const uint64_t then = m.us;
+            if (good_) assert(r.last(good[2].first + 4096 + 256, 256, 3000000) && m.us - then < 1000);
+            m.stands = m.sleepy = false; m.lazy = m.told = false; m.wakeAt = 0;
+            while (!m.pending.empty()) m.end(0);
+        });
     for (unsigned k : {0u, 5u, 41u}) run("silent under load", R::Fine, 11, [&](Machine &m, M6Disk &) { ours(m, good); }, [](Machine &m, Reader &r) { assert(r.why == R::Silent && r.stopped == 2 && !r.holds && !(m.card[4] & 4)); },
                                          [&, k](Machine &m, Reader &r) {
         m.silentFrom = unsigned(m.commands.size()) + 1 + k;
