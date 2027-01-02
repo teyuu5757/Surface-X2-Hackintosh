@@ -257,6 +257,14 @@ int main(int argc, char **argv)
     // As the driver starts since 27.3-1.1.18. What follows says itself which rule it is about.
     assert(quietWanted == 2);
     quietWanted = 0;
+    // The lower clock beside a film.
+    assert(filmWanted == 0);
+    filmWanted = 0;
+
+    // What is in the background asks for less.
+    assert(backWanted == 0);
+    backWanted = 0;
+
     if (argc > 1 && !strcmp(argv[1], "desk")) {
         deskSeconds = 90;
         if (argc > 2) {          // "desk idle": with and without the clock of cores without work
@@ -651,6 +659,26 @@ int main(int argc, char **argv)
     calledOff = false;
     run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=5") && !heard.csw); });
     idleWanted = 0;
+    // Both new rules on for good, with the second level as after a start: through three sleeps, the modes one after the other, a power processor that falls silent, and a second group that is not governed.
+    quietWanted = 2; filmWanted = 1900; backWanted = 1500;
+    for (const bool off : {false, true}) { static unsigned had; had = registered; calledOff = off; run(M::Sleeps, nullptr, 100, [] { assert(registered - had == 4 && SAYS("cpu state=6") && heard.csw && heard.state_update && hw.mhz(6) == 355 && hw.mhz(0) == 902); }); }
+    calledOff = false;
+    run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=5") && !heard.csw && hw.cores == ~0ull); });
+    run(M::FastDeaf, nullptr, 80, [] { assert(SAYS("cpuruns first=1 second=0") && hw.cores == ~0ull && hw.mhz(0) < 1200 && heard.csw); });
+    for (const unsigned n : {0u, 1u}) for (const auto event : {Desk::None, Desk::Program}) {
+        deskBehind = n;
+        filmWanted = 1900; backWanted = 1500;
+        const Worth on = atDesk(2, Desk::Wallpaper, event, argc > 1, 9);            // other modes in between
+        assert(heard.csw == nullptr && on.stood[2] > 2500 && !on.late);
+        for (const unsigned mode : {1u, 2u}) {
+            filmWanted = 1900; backWanted = 1500;
+            const Worth with = atDesk(2, Desk::Wallpaper, event, argc > 1, mode);
+            filmWanted = backWanted = 0;
+            const Worth without = atDesk(2, Desk::Wallpaper, event, argc > 1, mode);
+            assert(std::abs(with.watts - without.watts) < without.watts / 100 && with.event <= without.event + 100 && with.most <= without.most + 100);      // the saving and the performance mode know neither
+        }
+    }
+    deskBehind = 0;
     // The power processor does not answer any more: all cores have work again. And after a sleep the one group that works is the same, with its clock told anew.
     quietWanted = 2;
     run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=5") && hw.cores == ~0ull && !surface6::board.calm); });
