@@ -32,7 +32,7 @@ static size_t price(char *text,size_t room) {return size_t(snprintf(text,room,"o
 }
 #include "../../drivers/gpu/GpuEase.h"
 #include "../../drivers/gpu/GpuOff.h"
-namespace m7 { inline unsigned lineWish=0,mostWish=9,easeWish=0,offWished=300,offHand=0; inline int lineNow=0,offSteadyWished=1,offDarkWished=1; inline unsigned offNapWished=0; }
+namespace m7 { inline unsigned lineWish=0,mostWish=9,easeWish=0,offWished=300,offHand=0,offZero=0; inline int lineNow=0,offSteadyWished=1,offDarkWished=1; inline unsigned offNapWished=0; }
 // switches
 
 struct struct_wakes {uint32_t count,sum,most;};
@@ -72,8 +72,8 @@ int main()
     for (const char *percent:{"50","100","150","0"}) assert(!ask("surface_gpu_ease",percent) && m7::easeWish==unsigned(atoi(percent)));
     for (const char *wrong:{"1","49","151","-75"}) assert(ask("surface_gpu_ease",wrong)==EINVAL && !m7::easeWish);
     // Nobody has written it: it goes by itself (GpuOff.h, Self). A wrong word changes nothing, and a look neither.
-    assert(ask("surface_gpu_off","3")==EINVAL && !ask("surface_gpu_off",nullptr) && !m7::offHand && m7::offWished==300);
-    for (const char *us:{"1","2","100","300","20000","0"}) assert(!ask("surface_gpu_off",us) && m7::offWished==unsigned(atoi(us)));
+    assert(ask("surface_gpu_off","3")==EINVAL && !ask("surface_gpu_off",nullptr) && !m7::offHand && !m7::offZero && m7::offWished==300);
+    for (const char *us:{"1","2","100","300","20000","0"}) {m7::offZero=0;assert(!ask("surface_gpu_off",us) && m7::offWished==unsigned(atoi(us)) && m7::offZero==unsigned(!atoi(us)));}      // a 0 by hand begins anew (offReopen)
     for (const char *wrong:{"3","99","20001","-300"}) assert(ask("surface_gpu_off",wrong)==EINVAL && !m7::offWished && m7::offHand==1);
     assert(!ask("surface_gpu_off_steady","0") && !m7::offSteadyWished && ask("surface_gpu_off_steady","2")==EINVAL && !ask("surface_gpu_off_steady","1") && m7::offSteadyWished==1);
     // The longest text there is fits, with its zero.

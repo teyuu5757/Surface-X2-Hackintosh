@@ -68,6 +68,11 @@ struct Shared {
     unsigned crashes;           // and how many crashes the disk's driver has kept, times 256, with the kind of the last one: 1, or 2 if GPUAT was not 0 then (SurfaceNVMe.cpp, LastWords.h)
     unsigned litAt;             // 27.3-1.1.8: when the display began to come on last, in milliseconds of uptime, before its first picture (SurfaceDisplay.cpp). X1EWifi.cpp looks
 
+    // 27.3-1.1.21, both for a machine that sleeps. BATTERYHOLD: what keeps it awake until somebody looks after the battery (SleepHold.h; SurfaceOff.cpp makes it, SurfaceSAM.cpp lets go of it). NAP: asked at each
+    // look for the power button, twenty times a second with the interrupts off; one of the kernel's reasons to wake (X1E_WAKE_, osfmk/arm64/x1e_s2idle.h), or 0. SurfaceSAM.cpp sets it, SurfaceButtons.cpp asks.
+    uint64_t batteryHold;
+    int (*nap)();
+
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
     static void store(unsigned &v, unsigned to) { __atomic_store_n(&v, to, __ATOMIC_RELEASE); }
     // 27.3-1.0.21. How the machine is to run. BALANCED is what it did before there were modes, in every point. The drivers ask for it at their usual rounds, through MODE() alone.

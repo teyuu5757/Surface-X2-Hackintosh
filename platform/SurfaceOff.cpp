@@ -18,6 +18,7 @@
 #include <sys/sysctl.h>
 #include "EndNow.h"
 #include "Evidence.h"
+#include "SleepHold.h"
 #include "Watch.h"
 #include "handoff/PowerOff.h"
 
@@ -28,6 +29,7 @@
 // Argument, switch and limits are those of Guoguang's patch 0029 (kernel/patches/xnu-x1e, BSD-2-Clause-Patent), which our kernel's core, built
 // before it, does not have. Here the system first gets a minute to end in good order.
 static surface6::Watch watch;
+static uint64_t trialHold;          // no sleep before somebody has confirmed the version: nobody could reach a machine that sleeps, and its battery would end the trial
 static void bootWatch(void *, wait_result_t)
 {
     for (;;) {
@@ -47,6 +49,7 @@ static bool watchFor(int seconds)
     bool start;
     thread_t t;
     if (!watch.want(seconds, start)) return false;
+    if (!seconds) (void)surface6::SleepHold::set(trialHold, false);
     if (!start) return true;
     if (kernel_thread_start(bootWatch, nullptr, &t) == KERN_SUCCESS) { thread_deallocate(t); return true; }
     watch = {};
@@ -175,6 +178,7 @@ private:
     enum Why : unsigned { Fine, NoRecord, NoMapping, BadRecord, Attributes, NoHook };
     unsigned prepare();
     unsigned why;
+    uint64_t batteryHold;
 };
 OSDefineMetaClassAndStructors(SurfaceOff, IOService)
 
@@ -231,8 +235,14 @@ bool SurfaceOff::start(IOService *provider)
 #if M5_PORT == 2
     sysctl_register_oid(&sysctl__debug_surface_end);
 #endif
+#if M5_PORT != 2        // the emulator has no battery
+    batteryHold = surface6::SleepHold::make(this, true, "Surface: nobody looks after the battery in a sleep yet");
+#endif
     uint32_t seconds = 0;
-    if (PE_parse_boot_argn("x1e-boot-wdog", &seconds, sizeof(seconds)) && seconds) (void)watchFor(int(surface6::Watch::within(seconds)));
+    if (PE_parse_boot_argn("x1e-boot-wdog", &seconds, sizeof(seconds)) && seconds) {
+        trialHold = surface6::SleepHold::make(this, true, "Surface: nobody has confirmed this version yet");
+        (void)watchFor(int(surface6::Watch::within(seconds)));
+    }
     return surface6::launch<SurfaceOff, &SurfaceOff::tell>(this);
 }
 
@@ -246,6 +256,7 @@ void SurfaceOff::tell()
     }
     surface6::PlatformClient platform;
     if (!platform.find(30)) return;
+    if (auto *shared = platform.shared()) __atomic_store_n(&shared->batteryHold, batteryHold, __ATOMIC_RELEASE);
     platform.line("Surface M61 poweroff why=%u regions=%u pages=%u watch=%u\n", why, why && why < Attributes ? 0 : record->regions, why && why < Attributes ? 0 : record->used,
                   unsigned(watch.left));
     platform.close();

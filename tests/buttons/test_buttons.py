@@ -67,7 +67,7 @@ class Buttons(unittest.TestCase):
         self.assertNotIn("readChannel", driver)
         # The power button is no key of the volume's report. Sleep is asked of the kernel, and only while it is switched on.
         self.assertIn("power.look(held & surface6::PowerButton, all && read(all->dark), all ? read(all->taps) : 0, x1e_sleep_enabled(), now)", driver)
-        self.assertIn("case surface6::PowerPress::Sleep:\n            if (auto *root = getPMRootDomain()) (void)root->receivePowerNotification(kIOPMSleepNow);", driver)
+        self.assertIn("if (auto *root = getPMRootDomain(); root && !surface6::SleepHold::held()) (void)root->receivePowerNotification(kIOPMSleepNow);", driver)
         display = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()
         self.assertIn("surface6::Shared::store(s->dark, !enabled);\n        powerstate_notify(true, enabled);", display)
         # A processor whose interrupts are off must not sleep.

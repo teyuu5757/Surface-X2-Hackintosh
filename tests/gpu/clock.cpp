@@ -97,7 +97,7 @@ static IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*handler)(void *
     attached.line=line;++attached.times;attached.handler=handler;*readback=attached.readback;
     return attached.answer;
 }
-static unsigned lineWish=1, mostWish=9, easeWish=0, offWished=0, offHand=0, offNapWished=0;
+static unsigned lineWish=1, mostWish=9, easeWish=0, offWished=0, offHand=0, offNapWished=0, offZero=0;
 static int lineNow=-1, offSteadyWished=1, offDarkWished=1;
 // What everybody may read (GpuNote.h).
 struct GpuNote {

@@ -33,13 +33,39 @@ class Host(unittest.TestCase):
     def test_transport_and_resource_guards(self):
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work) / "test"
-            for name in ("acpi.c", "tablet_acpi.c", "../wifi/wifi_boot.c", "wifi_reserve.c", "uart_aml.c", "uart.cpp", "votes.cpp", "logstore.cpp", "sam.cpp", "cover.cpp", "charge.cpp", "poweroff.cpp", "tablet.cpp", "../wifi/wifi_smmu.cpp", "../wifi/wifi_mhi.cpp"):
+            for name in ("acpi.c", "tablet_acpi.c", "../wifi/wifi_boot.c", "wifi_reserve.c", "uart_aml.c", "uart.cpp", "votes.cpp", "logstore.cpp", "sam.cpp", "cover.cpp", "charge.cpp", "sleep_look.cpp", "poweroff.cpp", "tablet.cpp", "../wifi/wifi_smmu.cpp", "../wifi/wifi_mhi.cpp"):
                 with self.subTest(source=name):
                     cmd = ["clang", "-std=c11"] if name.endswith(".c") else ["clang++", "-std=c++17"]
                     subprocess.run([*cmd, "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                                     "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                     HERE / name, "-o", exe], check=True)
                     subprocess.run([exe], timeout=15, check=True)
+
+    def test_look_in_a_sleep(self):
+        """The look at the battery in a sleep comes from a processor with its interrupts off: nothing on its way puts a thread to sleep, takes a lock or writes a line."""
+        root = HERE.parents[1]
+        kernel = (root / "platform/sam/UartKernel.h").read_text()
+        still = kernel[kernel.index("struct StillRegisters {"):kernel.index("} // namespace sam")]
+        spin = kernel[kernel.index("static void spin("):kernel.index("static uint64_t ms()")]
+        driver = (root / "platform/sam/SurfaceSAM.cpp").read_text()
+        body = lambda name: driver[driver.index(name):].split("\n}\n")[0]
+        way = [still, spin, body("charge::SleepLook::Reading SurfaceSAM::ask("), body("int SurfaceSAM::nap()"), (root / "drivers/battery/SleepLook.h").read_text()]
+        sam = (root / "platform/sam/Sam.h").read_text()
+        way += [sam[sam.index("struct Link {"):sam.index("// Two notices,")], sam[sam.index("glance(Transport"):]]
+        for text in way:
+            text = re.sub(r"//.*", "", text)
+            for word in ("IOSleep", "IODelay", "IOLock", "IOLog", "platform.line", "log.line", "alloc", "new ", "pace->", "pace.", "doze("):
+                self.assertNotIn(word, text)
+        # What the kernel takes for a reason to wake, and who keeps the machine awake until the look has been tried.
+        self.assertIn("#define X1E_WAKE_TIMER      5", (root / "kernel/patches/xnu-x1e/0038-x1e-s2idle-system-sleep.patch").read_text())
+        self.assertEqual(driver.count("SleepHold::set("), 2)         # the battery's, and that of an external disk
+        self.assertIn("SleepHold::set(__atomic_load_n(&shared->batteryHold, __ATOMIC_ACQUIRE), !may)", driver)
+        # An empty battery: the system has its time before the kernel ends it, and the kernel ends it in any case.
+        last = body("void SurfaceSAM::end(")
+        self.assertLess(last.index('setProperty("SurfaceEnding"'), last.index("endNow(RB_HALT, seconds, &sooner)"))
+        off = (root / "platform/SurfaceOff.cpp").read_text()
+        self.assertEqual(off.count("SleepHold::make("), 2)
+        self.assertIn("nap ? nap() : 0", (root / "drivers/buttons/SurfaceButtons.cpp").read_text())
 
     def test_cover_line(self):
         line = ("Surface M61 cover state=4 there=1 given=3 arrivals=1 error=0 why=0 at=5200 keyid=c10 keybytes=119 country=33 padid=c11 padbytes=700 "

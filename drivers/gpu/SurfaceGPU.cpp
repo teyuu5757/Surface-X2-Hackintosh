@@ -167,6 +167,7 @@ static int offSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
     if (!m7::OffState::allowed(wanted)) return EINVAL;
     __atomic_store_n(&m7::offHand,1u,__ATOMIC_RELAXED);
     __atomic_store_n(&m7::offWished,unsigned(wanted),__ATOMIC_RELEASE);
+    if (!wanted) __atomic_store_n(&m7::offZero,1u,__ATOMIC_RELEASE);
     return 0;
 }
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_off,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,offSwitch,"I","Surface GPU: off by itself after so many microseconds without work, or 0");
