@@ -14,6 +14,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 
 - **`debug.surface_idle_clock=1` no longer stops the kernel.** The other cores are now called with a proper parameter, and again, up to 5 times, if one has not taken the call. A second reading found more, repaired as well: after off and on again a word of the last round does not count in the new one; the function goes on after a sleep that was called off; a clock that could not be set is set again at the next look. Each has a test [host].
 - **`debug.surface_clock_first` goes strictly step by step**: of two who write at once only one counts, and a step does not pass while the cores are too warm or their clock was not measured.
+- **The whole GPU off for a dark display (`debug.surface_gpu_off=2`): two mistakes found and repaired** [host]. If the driver ended exactly between two looks, a program got a GPU without power; and the mark that somebody waits for the GPU was cleared by the next sleep, so that this program waited 0.1 s longer. A test now goes through the steps of up to five threads in every order, 2.5 million states, with the driver's own code. It covers the order of the steps, not the reordering a processor does. This value has never been on on the Surface; leave it alone in 1.1.14.
 - Both switches are still 0 at the start.
 - The core is unchanged [host].
 
@@ -34,6 +35,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
   - **The GPU really went off between two pictures** (`debug.surface_gpu_off=300`, for the first time). Beside a film it was off for 53 % of the time; the GPU took 0.46 W instead of 0.97 / 0.89 W (once before and once after), the whole machine 10.58 W instead of 11.24 / 10.98 W, and the film ran at 119.8 pictures a second. While a window is dragged or a page scrolled it is off for less than 2 % of the time. It wakes in 0.25 ms on average and 1.8 ms at the longest, more than the 1 ms that was set as the limit. After 2049 times the driver found a register that was another after waking (0x9e64, 0 instead of 2) and gave up by itself; the GPU went on working. So it is still 0 at the start.
   - The rehearsal before it was clean both times: no access without permission, and all 17 comparisons the same.
   - Beside a film, half a millisecond of GPU work of another program after a rest takes 0.67 ms without the saving and 0.68 ms with it: repaired. Two milliseconds of work take 2.50 ms instead of 1.83, still 37 % longer; with 8 ms no difference can be told.
+  - **The disk's rest, light and deep, saves 0.14 W**, between 0.06 and 0.23 W: still desktop, whole machine 6.1 W, 20 blocks with the switches taking turns. The empty USB port's rest gave 0.07 W, between −0.04 and 0.18 W, so it cannot be said yet that it saves anything. What the deep rest adds to the light one was not measured by itself.
 
 ## 27.3-1.1.13 (2027-01-02)
 
