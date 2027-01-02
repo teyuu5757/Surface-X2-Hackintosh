@@ -88,7 +88,7 @@ struct Turnip {
     /* A program's job after a rest (handed): when the last one came, whether the service thread has not taken note yet, how often. */
     struct {uint64_t last=0,from=0;uint32_t count=0;} lift;
     /* Writes that the GMU has dropped because the GPU was off (fenceStatus): since when this one is given again, and what has come of them. */
-    struct {uint64_t from=0;uint32_t rested=0;bool called=false;turnip::Wakes all{};} wake;
+    struct {uint64_t from=0;uint32_t rested=0,left=0,lit=0;bool called=false;turnip::Wakes all{};} wake;
     uint64_t ended=0;                                   /* when a job's end was noticed the last time */
     /* Who holds the GPU, and its sleep for a dark display (../GpuTrial.h, napLook). */
     Doze<DozeIo> nap;
@@ -288,18 +288,22 @@ int fenceStatus(void *,int clear,uint32_t *status)
             const uint64_t ended=__atomic_load_n(&g->ended,__ATOMIC_RELAXED);
             w.from=GpuNow();                            /* the clock has been running for a while */
             w.rested=ended && w.from>ended?uint32_t(GpuAbsToNs(w.from-ended)/1000):0;
-            w.called=false;
+            w.called=false;w.left=w.lit=0;
         } else if(!w.called && GpuNow()-w.from>=GpuNsToAbs(turnip::SlowWakeNs)) {
             /* By itself it takes long. The service's thread can have the GMU put it on, and waits for that (round). */
             w.called=true;
             g->nap.call();
         }
+        /* How far it is: both are the GMU's own, which is always there, and read as GpuTrial.h's revival does. */
+        const uint32_t at=uint32_t(GpuAbsToNs(GpuNow()-w.from)/1000)|1;
+        if(!w.left && (rd(A8XX_GMUCX_RPMH_POWER_STATE)&0xf)!=A830_GMU_RPMH_POWER_STATE_IFPC)w.left=at;
+        if(!w.lit && !(rd(A8XX_GMUCX_GFX_PWR_CLK_STATUS)&3))w.lit=at;
     }
     else if(w.from) {
         const uint32_t us=uint32_t(GpuAbsToNs(GpuNow()-w.from)/1000);
         w.from=0;
         ++w.all.count;w.all.sum+=us;if(w.all.most<us)w.all.most=us;
-        if(g->setup.bus.woke)g->setup.bus.woke(g->setup.bus.cookie,us,w.rested);
+        if(g->setup.bus.woke)g->setup.bus.woke(g->setup.bus.cookie,us,w.rested,w.left?w.left:us,w.lit?w.lit:us);
     }
     if(clear && *status)wr(A8XX_GMUAO_AHB_FENCE_STATUS_CLR,A830_AHB_FENCE_STATUS_CLR_VALUE);
     return 0;

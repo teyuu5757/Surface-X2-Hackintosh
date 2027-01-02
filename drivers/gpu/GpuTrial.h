@@ -398,7 +398,8 @@ template<class IO, class Pool> struct Trial {
         return 0;
     }
     // On a program's thread, with the rings locked.
-    void offWoke(unsigned us,unsigned rested) {
+    void offWoke(unsigned us,unsigned rested,unsigned left,unsigned lit) {
+        off.woke(us,left,lit,io.ticks());
         unsigned n=0;
         while (n<OffState::wakeSteps-1 && us>=OffState::wakeTo[n]) ++n;
         __atomic_add_fetch(&off.wakeIn[n],1u,__ATOMIC_RELAXED);
@@ -756,6 +757,29 @@ template<class IO, class Pool> struct Trial {
         io.guard.store(io.guard.on,OffGate::Open);
         if (offHeld) io.guard.vote(false);
         offHeld=0;off.us=0;offDue=false;
+        if (offSteadied) off.steadyUs+=io.ticks()-offSteadyAt;
+        offSteadied=false;
+        Pictures::store(pictures.rests,0);
+    }
+    // Pictures at every step of the panel that take nearly all of it: each wake is 0.25 ms of theirs, and the first job behind it is slower as well. With Mission Control on 27.3-1.1.17 there were 1.6 wakes to
+    // a picture, and 12 to 13 percent of them took a refresh or longer instead of 9 to 10 (measured, two runs of each). So GX is left on until there has been none for a tenth of a second. A film's pictures
+    // do not come at every step, and it goes on resting between them. debug.surface_gpu_off_steady, 0: it never is.
+    static constexpr unsigned steadyFor=100000;
+    bool offSteadied=false;
+    unsigned offSteadyAt=0;
+    void offSteady() {
+        if (io.guard.read(io.guard.on)!=OffGate::Guarded) return;
+        const unsigned tight=Pictures::read(pictures.tight),now=io.ticks();
+        // The display's thread may have written it after this one has looked at the clock.
+        const bool want=io.offSteadies() && tight && int(now-tight)<int(steadyFor);
+        if (want && !offSteadied) {
+            if (!offHold()) {offFail(OffState::NoAnswer);return;}
+            offSteadied=true;offSteadyAt=now;++off.steady;
+        } else if (!want && offSteadied) {
+            offSteadied=false;off.steadyUs+=now-offSteadyAt;
+            offLet();
+        }
+        Pictures::store(pictures.rests,!offSteadied && io.offSteadies());
     }
     // At each round of the service, with what was asked for (debug.surface_gpu_off). The GMU learns of it only when it starts, and that is done as after a hang (turnipRevive), with nothing under way.
     // False: the GPU did not come back.
@@ -910,9 +934,9 @@ template<class IO, class Pool> struct Trial {
         if (!level || level>votes.levels) return 1;
         unsigned vote[]={0,1,level,votes.bwOf[level]};
         const unsigned kept=acks;
-        // Where GX goes off by itself it is on for this. 27.3-1.1.16 had one wake in a hundred that took 1.8 ms instead of 0.24 (measured), two in a second, about as often as the row is lowered: what the GMU
-        // is told while GX is off it seems to carry out only when GX comes back, and then a picture waits for it (inferred). Here nobody does. With a job on it, it is on,
-        // and the clock is not kept waiting for a vote that it does not need. If GX does not come on, offWatch() will find out.
+        // Where GX goes off by itself it is on for this. It was thought that a row told while GX is off is what makes one wake in a hundred take 1.8 ms instead of 0.24: that was wrong, 27.3-1.1.17 has as many
+        // of them with this (measured). It stays until it is known what does (OffState::parts). With a job on it, it is on, and the clock is not kept waiting for a vote that it does not need. If GX does not
+        // come on, offWatch() will find out.
         const bool held=io.guard.read(io.guard.on)==OffGate::Guarded && (io.rd(0x1f7e8)&3) && offHold(),ok=exchange(30,vote,4);
         if (held) offLet();
         acks=kept;
@@ -1191,6 +1215,7 @@ template<class IO, class Pool> struct Trial {
             io.turnipTune(*this);
             io.turnipNote();
             if (!offLook() || !napLook()) {turnip::stop();otherEnd=4;break;}
+            offSteady();
             io.offSay(off);
             // What the core says of itself: every ten seconds in the first minute, every minute after.
             const unsigned now=io.ticks();
@@ -1245,7 +1270,7 @@ template<class IO, class Pool> struct Trial {
             [](void *c) {static_cast<T *>(c)->offLet();},
             [](void *c) -> uint32_t {return static_cast<T *>(c)->offAlive();},
             [](void *c) {static_cast<T *>(c)->offDone();},
-            [](void *c,uint32_t us,uint32_t rested) {static_cast<T *>(c)->offWoke(us,rested);}};
+            [](void *c,uint32_t us,uint32_t rested,uint32_t left,uint32_t lit) {static_cast<T *>(c)->offWoke(us,rested,left,lit);}};
         s.id0=domain.id0; s.id1=domain.id1; s.id2=domain.id2; s.contexts=domain.cb;
         s.bank=Gfx; s.asid=Gfx+1;
         // Domain::bind gave its first two free slots to streams 0 and 1, the GPU's and LPAC's, both on the GPU's bank.

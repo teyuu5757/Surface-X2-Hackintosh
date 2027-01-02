@@ -275,6 +275,8 @@ struct Bus {
     bool deaf=false, offAsked=false;
     std::vector<std::pair<char,unsigned>> notes;
     unsigned offWish(unsigned) const {return offWished;}
+    bool steadies=true;
+    bool offSteadies() const {return steadies;}
     unsigned offNote(char mark,unsigned us) {assert(mark!='?' || !dark);notes.push_back({mark,us});return mark=='?' ? offAnswer:0;}
     OffState told{};
     std::vector<std::array<unsigned,3>> said;           // what the journal has of registers that differed
@@ -1162,7 +1164,7 @@ static void recovery() {
 // The GPU switches itself off between two pictures (GpuOff.h). In every case the model stops at a look at a register of a part that is off, and the service goes on to its end afterwards.
 static void offs() {
     using O=OffState;
-    enum Case {Goes,Refuses,Silent,Loses,Trespass,Hangs,HangsDeaf,DeafWatch,LeavesDark,LeavesDeaf,NoDisk,DiedLast,SwitchedOff,Changed,NeverDark,Busy,Rehearse,RehearseHang,RehearseThenReal,RehearseMoves,Switches,Comes,Later,Crowded,Cases};
+    enum Case {Goes,Refuses,Silent,Loses,Trespass,Hangs,HangsDeaf,DeafWatch,LeavesDark,LeavesDeaf,NoDisk,DiedLast,SwitchedOff,Changed,NeverDark,Busy,Rehearse,RehearseHang,RehearseThenReal,RehearseMoves,Switches,Comes,Later,Crowded,Steady,Cases};
     for (unsigned how=0;how<Cases;how++) {
         Pool pool{};
         Bus bus(pool);
@@ -1176,7 +1178,7 @@ static void offs() {
         const bool practice=how>=Rehearse && how<=RehearseMoves;
         bus.most=practice ? 6000:how==Later ? 3000:how==Crowded ? 24000:400;
         bus.comes=how==Comes;
-        unsigned began=0, refused=0;
+        unsigned began=0, refused=0, stayed=0, went=0, lastTight=0;
         bool worked=false;
         bus.display=[&] {
             const unsigned n=bus.pauses;
@@ -1191,6 +1193,18 @@ static void offs() {
             if (how==Goes && (n==5 || n==200)) bus.inject(0,0x408,0x10140,0x1f0033);
             // Long in use, and then one register does not come back any more.
             if (how==Later && n==2000) {assert(t.off.state==O::On && t.off.compares>3 && !t.off.unequal);bus.loses=0xe12;}
+            // Pictures that need nearly all of the GPU's time, from 100 on and, with the switch at 0, from 300 on: from the next look it stays on, until there has been none for a tenth of a second.
+            if (how==Steady && bus.turns) {
+                bus.steadies=n<300;
+                if (n>=100 && n<300) assert(t.pictures.rests!=t.offSteadied);
+                if ((n>=100 && n<160) || n>=300) {lastTight=bus.us;Pictures::store(t.pictures.tight,lastTight);if (n==100) Pictures::store(t.pictures.rests,0);}
+                if (bus.dark) bus.wr(0x807,bus.regs[0x807]);
+                const bool goes=bus.collapse();
+                if (n>101 && (n<160 || (n<300 && bus.us-lastTight<100000))) {assert(!goes && t.offSteadied && bus.held && !bus.dark);++stayed;}
+                else if (n>20 && (n<100 || (n>160 && bus.us-lastTight>110000) || n>301)) {assert(!t.offSteadied);went+=goes;}
+                if (n==399 && bus.dark) bus.light();
+                return;
+            }
             const bool slow=how==Switches;
             if (n%(slow ? 6:3)==0 && bus.dark) bus.wr(0x807,bus.regs[0x807]);
             else if (n%(slow ? 6:3)==(slow ? 5:1) && how!=NeverDark) (void)bus.collapse();
@@ -1271,6 +1285,7 @@ static void offs() {
         case Later: assert(marks=="?-" && o.why==O::Differs && o.unequal==4 && o.compares>7 && o.unlikeAt==0xe12 && bus.turns==2 && bus.said.size()==4);break;
         // Nothing was wrong, but nobody could say so.
         case Crowded: assert(marks=="?-" && o.why==O::Unproven && !o.compares && !o.unequal && o.entries>100 && bus.turns==2);break;
+        case Steady: assert(marks=="?+" && o.state==O::On && o.steady==1 && stayed>70 && went>150 && o.steadyUs>=100000 && o.steadyUs<2000000 && bus.turns==1 && !bus.revivals);break;
         case RehearseMoves: assert(marks.empty() && o.state==O::Rehearsal && o.compares==17 && o.unequal>2 && o.unequal<17 && bus.said.size()==o.unequal && o.unlikeAt==0xe11 && !bus.guard.refused && !bus.turns);break;
         case RehearseHang: assert(marks.empty() && o.state==O::Rehearsal && bus.revivals==1 && !bus.turns);break;
         }
@@ -1303,14 +1318,39 @@ static void offs() {
         Trial<Bus,Pool> t(bus,pool,images());
         bus.us=100000;t.off.us=300;t.talkedAt=bus.us-700;
         const unsigned took[]={0,149,150,249,299,499,500,999,1000,1999,2000,90000};
-        for (const unsigned us:took) t.offWoke(us,us<500 ? 200:1300);
+        for (const unsigned us:took) t.offWoke(us,us<500 ? 200:1300,us,us);
         const unsigned in[]={2,1,1,1,1,2,2,2};
         for (unsigned i=0;i<O::wakeSteps;i++) assert(t.off.wakeIn[i]==in[i]);
         assert(t.off.talked==6 && t.off.rested==6000 && t.off.lateRested==7800);
         // Told something before the last job's end is long ago; at this moment is not.
-        t.offWoke(500,100);assert(t.off.talked==6 && t.off.lateRested==7900);
-        t.talking=1;t.offWoke(600,0);assert(t.off.talked==7 && t.off.rested==6000);
-        t.off.us=0;t.offWoke(100,5000);assert(t.off.rested==6000);
+        t.offWoke(500,100,500,500);assert(t.off.talked==6 && t.off.lateRested==7900);
+        t.talking=1;t.offWoke(600,0,600,600);assert(t.off.talked==7 && t.off.rested==6000);
+        t.off.us=0;t.offWoke(100,5000,100,100);assert(t.off.rested==6000);
+    }
+    // Where its time goes, the slow ones by themselves, and how far apart those are.
+    {
+        O o{};
+        o.woke(250,100,200,1000000);o.woke(300,0,0,1000300);
+        assert(o.parts[0][0]==100 && o.parts[0][1]==100 && o.parts[0][2]==350 && !o.parts[1][0] && !o.slowAt);
+        // What was seen last counts where the order is not as it should be, and nothing is longer than the whole.
+        o.woke(1500,1200,1100,2000000);o.woke(1600,9000,9000,2019000);
+        assert(o.parts[1][0]==2800 && o.parts[1][1]==0 && o.parts[1][2]==300 && o.slowGap[0]==1);
+        unsigned at=2019000;
+        for (const unsigned ms:{20u,49u,99u,199u,299u,300u,399u,999u,1000u,90000u}) {at+=ms*1000+1;o.woke(1700,0,1000,at);}
+        const unsigned gaps[]={1,2,1,1,1,2,1,2};
+        for (unsigned i=0;i<O::gapSteps;i++) assert(o.slowGap[i]==gaps[i]);
+        // Both lines with the largest numbers there are. The journal drops a line of 768 characters and more.
+        for (auto &p:o.parts) for (auto &v:p) v=~0u;
+        for (unsigned &v:o.slowGap) v=~0u;
+        for (unsigned &v:o.wakeIn) v=1;
+        const OffGate shut{};
+        struct {unsigned count=~0u,sum=~0u,most=~0u;} w;
+        OffNote::say(o,shut,w,~0u);
+        static char text[OffNote::room];
+        const int n=OffNote::printWakes(text,sizeof text);
+        assert(n>0 && n<700 && strstr(text,"quickus=858993459,") && strstr(text," slowus=1431655765,") && strstr(text," slowgap=4294967295,"));
+        assert(OffNote::print(text)+1+n+1<int(sizeof text));
+        OffNote::last={};OffNote::wakes=OffNote::wakeSum=OffNote::wakeMost=OffNote::waits=0;
     }
     // The gate by itself: the fence's registers may be written, not read; the way to another ring is open while the core keeps it on.
     {
@@ -1326,15 +1366,16 @@ static void offs() {
         for (int us:{0,1,2,100,300,20000}) assert(OffState::allowed(us));
         for (int us:{-1,3,99,20001}) assert(!OffState::allowed(us));
     }
-    puts("PASS a GPU that switches itself off: every look at it is held first, and twenty-four ways it may go");
+    puts("PASS a GPU that switches itself off: every look at it is held first, and twenty-five ways it may go");
 }
 // The machine sleeps (suspend-to-idle): nothing loses its power by that, the GMU is not started anew, and the kernel's clock is put back behind it. But the thread may stand still before any access to a
 // register, with the GPU on by its vote or not, and its firmware goes on meanwhile. So a sleep is put before each access in turn that there is from the moment at which the firmware has been asked, through
 // the restart, the first pause, the comparisons, changes of the clock, and being turned off again or a hang.
 static void sleeps() {
     using O=OffState;
-    unsigned all=0, off=0, relit=0;
-    for (const bool hangs:{false,true}) for (const unsigned jumps:{0u,3600000000u}) {
+    unsigned all=0, off=0, relit=0, held=0, plain=0;
+    // TIGHT: pictures that need all of its time keep it on for a while (offSteady), and the sleep comes into that as well.
+    for (const bool tight:{false,true}) for (const bool hangs:{false,true}) for (const unsigned jumps:{0u,3600000000u}) {
         unsigned many=1;
         for (unsigned at=0;at<=many;at+=at<400 ? 1:5) {
             Pool pool{};
@@ -1348,6 +1389,7 @@ static void sleeps() {
             bus.display=[&] {
                 const unsigned n=bus.pauses;
                 if (n==10) bus.offWished=300;
+                if (tight && ((n>=40 && n<50) || (n>=75 && n<100))) {Pictures::store(t.pictures.tight,bus.us ? bus.us:1);held+=bus.slept && t.offSteadied;}
                 if (n%3==0 && bus.dark && !bus.mute) bus.wr(0x807,bus.regs[0x807]);
                 else if (n%3==1) (void)bus.collapse();
                 if (n==60) {assert(hangs || t.off.state==O::On || bus.slept);on=true;}
@@ -1363,17 +1405,19 @@ static void sleeps() {
             const auto &o=t.off;
             const bool good=ok && on && t.otherEnd==1 && t.stage==Complete && t.released && pool.released && !bus.guard.on && !bus.guard.votes && !bus.guard.refused && !o.unequal &&
                 bus.revivals==unsigned(hangs) && bus.turns==(hangs ? 1u:2u) && o.state==(hangs ? O::Ended:O::Not) && o.why==(hangs ? O::Hung:O::None);
-            if (!good) fprintf(stderr,"a sleep before access %u of %u (hangs %u, jump %u): ok %u state %u why %u turns %u revivals %u refused %u unequal %u slept %u\n",at,many,hangs,jumps,ok,o.state,o.why,bus.turns,
+            if (!good) fprintf(stderr,"a sleep before access %u of %u (tight %u, hangs %u, jump %u): ok %u state %u why %u turns %u revivals %u refused %u unequal %u slept %u\n",at,many,tight,hangs,jumps,ok,o.state,o.why,bus.turns,
                 bus.revivals,bus.guard.refused,o.unequal,bus.slept);
             assert(good && (!at || bus.slept));
             // Behind a sleep the next pause is for a comparison; only those near the end have none any more.
             assert(o.relit<=(at ? 1u:0u));
-            ++all;off+=bus.slept==2;relit+=o.relit;
+            assert(tight ? o.steady>=1:!o.steady);
+            ++all;off+=bus.slept==2;
+            if (!tight) {++plain;relit+=o.relit;}
         }
     }
     turnip::failAt=0;
-    printf("PASS a machine that sleeps while the GPU may go off: before each access in turn, %u sleeps, in %u the GPU was off, %u comparisons right behind one\n",all-4,off,relit);
-    assert(relit>all/2);
+    printf("PASS a machine that sleeps while the GPU may go off: before each access in turn, %u sleeps, in %u the GPU was off, %u comparisons right behind one\n",all-8,off,relit);
+    assert(relit>plain/2 && held);
 }
 // The whole GPU goes down for a dark display (GpuOff.h, slumber).
 static void naps() {

@@ -246,6 +246,13 @@ int main()
         // A film's rhythm is over: two within a refresh and a half.
         p.alarm=0;p.told(3,572000,20000,8352,Pictures::Low,2000,true);assert(!p.ended(23000,933000,0) && p.ended(26000,941000,0) && !p.ended(29000,950000,0));
         p.alarm=0;p.told(9,1350000,29000,8352,Pictures::Full,2000,true);assert(!p.ended(31000,958000,0) && !p.overdue(90000));   // at the highest clock nobody calls
+        // Seventy percent of a refresh and more, with one at each step: that is when the GPU had better stay on. Whoever asked for it is called for the first of them only.
+        assert(p.tight==16000);p.tight=0;                                                           // the one of 8400 above
+        p.rests=1;
+        assert(!p.ended(36800,966400,0) && !p.tight && p.ended(42700,974800,0) && p.tight==974800 && !p.rests);     // 5800 and 5900 of 8352
+        assert(!p.ended(49000,983200,0) && p.tight==983200);
+        p.rests=1;assert(!p.ended(56000,1000000,0) && p.tight==983200 && p.rests);                                  // as long, but at every second step
+        p.alarm=p.rests=0;assert(!p.ended(63000,1008000,0) && p.tight==1008000);                                    // nobody asked
     }
     // When the next step is (PanelClock.h): from the last beat that was told, for four of them, and across the clock's end.
     {

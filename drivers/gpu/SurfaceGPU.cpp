@@ -167,13 +167,27 @@ static int offSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
     return 0;
 }
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_off,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,offSwitch,"I","Surface GPU: off by itself after so many microseconds without work, or 0");
+// debug.surface_gpu_off_steady: 1, as at every start, it does not do so while pictures come at every step of the panel and take nearly all of it (GpuTrial.h, offSteady); 0: it does.
+static int offSteadySwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
+{
+    const int now=__atomic_load_n(&m7::offSteadyWished,__ATOMIC_RELAXED);
+    int wanted=0,err=SYSCTL_OUT(req,&now,sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err=SYSCTL_IN(req,&wanted,sizeof(wanted)))) return err;
+    if (wanted!=0 && wanted!=1) return EINVAL;
+    __atomic_store_n(&m7::offSteadyWished,wanted,__ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_off_steady,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,offSteadySwitch,"I","Surface GPU: left on while pictures need nearly all of its time");
 
 // debug.surface_gpu_offstate, to read only (GpuOff.h, OffState): what has come of it in this start.
 static int offState(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
     char text[m7::OffNote::room];
     const int n=m7::OffNote::print(text);
-    return SYSCTL_OUT(req,text,size_t(n)+1);
+    text[n]=' ';
+    const int more=m7::OffNote::printWakes(text+n+1,sizeof text-size_t(n)-1);
+    return SYSCTL_OUT(req,text,size_t(n)+size_t(more)+2);
 }
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_offstate,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,nullptr,0,offState,"A","Surface GPU: how often and how long it was off");
 
@@ -235,6 +249,7 @@ bool SurfaceGPU::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_gpu_ease);
     sysctl_register_oid(&sysctl__debug_surface_gpu_pictures);
     sysctl_register_oid(&sysctl__debug_surface_gpu_off);
+    sysctl_register_oid(&sysctl__debug_surface_gpu_off_steady);
     sysctl_register_oid(&sysctl__debug_surface_gpu_offstate);
     // 27.3-1.0.15. Before the worker, which turns the cache on by itself.
     unsigned share=0;

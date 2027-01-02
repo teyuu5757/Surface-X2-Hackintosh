@@ -40,6 +40,7 @@ inline unsigned easeWish=100;
 // debug.surface_gpu_off (GpuOff.h): the GPU may switch itself off when it has had nothing to do for so many microseconds, 100 to 20000; 1: the rehearsal, in which it stays on; 2: while the display is dark it
 // is taken down as a whole; 0: it never does.
 inline unsigned offWished=0;
+inline int offSteadyWished=1;           // debug.surface_gpu_off_steady
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
     uint8_t *data=nullptr;
@@ -510,6 +511,7 @@ struct Device {
         if (broker && broker->trace.data) broker->trace.data->stats.v[Stats::Level]=governor.level;
     }
     // debug.surface_gpu_off, GpuOff.h: what was asked for. NOW: what is in force. It begins only when nothing else is being tried with the GPU, for a start that ends then would be laid at the other's door.
+    static bool offSteadies() {return __atomic_load_n(&offSteadyWished,__ATOMIC_RELAXED);}
     unsigned offWish(unsigned now) const {
         const unsigned wish=__atomic_load_n(&offWished,__ATOMIC_ACQUIRE);
         return now || !offWaits() ? wish:now;
@@ -559,6 +561,8 @@ struct Device {
         char text[OffNote::room];
         OffNote::print(text);
         journal.line("M7 turnip off %s at=%u\n",text,at);
+        OffNote::printWakes(text,sizeof text);
+        journal.line("M7 turnip wakes %s at=%u\n",text,at);
     }
     // rc29: the display may start after the GPU.
     CursorLayer *cursor() {
