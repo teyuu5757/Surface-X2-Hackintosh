@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
+// 27.3-1.1.8. The touch panel's controller rests while the display is dark. Off after every start: sudo sysctl debug.surface_touch_rest=1.
+//
+// Until now it was told once, at the start, that it is on, and then looked for fingers day and night. The protocol has a word for the other state, SET_POWER with SLEEP: Microsoft's "HID over
+// I2C Protocol Specification" 1.0, 7.2.8 and 8. By it the controller takes as little as it can, goes back to ON at once when it is told so, and needs no reset for that. Its supply
+// stays on. Linux sends the same word when the system sleeps and when it ends.
+//
+// A finger on the dark display lights it (drivers/buttons/Buttons.h). In SLEEP a controller MAY ask to be woken by its line; whether this one does is not known. If it does it is woken, and
+// what it has to say then counts as ever. If it does not, a finger lights nothing while this is on.
+//
+// The way back, one step after the other until one helps:
+//   it is asked whether it is there, by a read, for a word that nobody takes may stay in the serial engine and block it (geni-i2c.c, fail()); then ON, and its description has to come back
+//   as it was at the start; three times
+//   the start anew, with the protocol's own reset, twice
+//   the same behind a pulse on its reset line, again and again, ever more rarely; touch is not given up because of a rest
+// From the second step on there is no more rest in this start. The same is done if the bus or the controller fails at any time after a rest, where touch used to end. What nobody can see from here is a controller that answers and finds no finger: switching back to 0 starts one that has rested
+// anew as well.
+//
+// IO, all from the panel's own thread: idle(), it runs, no finger is there and nothing waits; line(), it asks for something; there(), it answers to its address; power(on), 0 once it has taken the word; answers(), its description
+// is the one of the start; again(pulse), the start anew is begun; runs() and dead(), what has become of it; reports(), lifts(), how many whole looks at the fingers and how many fingers less so far; tap(), a finger was there; ms(), pause(ms).
+#pragma once
+#include <stdint.h>
+
+namespace surface6 {
+template<class IO> struct TouchRest {
+    enum State : unsigned { Awake, Rests, Repairs };
+    // REFUSED: it did not take the word for SLEEP. SILENT: it did not come back by the word alone. RESTLESS: it asks again and again and has nothing.
+    enum Why : unsigned { Fine, Refused, Silent, Restless };
+    static constexpr unsigned before = 2000, look = 50, asks = 3, patience = 3000, pace = 200, slow = 10000, hears = 300, drains = 2000, most = 5;     // milliseconds, and how often
+    IO &io;
+    unsigned state = Awake, why = 0, times = 0, alerts = 0, taps = 0, slowest = 0, took = 0, repairs = 0, seconds = 0;
+    bool failed = false;
+    explicit TouchRest(IO &i) : io(i) {}
+
+    // Before each look at the panel. Not 0: it rests; nothing else is done for so many milliseconds.
+    unsigned turn(bool wanted, bool dark)
+    {
+        const unsigned now = io.ms();
+        if (state == Repairs) {
+            if (io.runs()) { state = Awake; since = now; }
+            else if (now - since >= (io.dead() ? rung < 3 ? pace : slow : rung < 3 ? patience : slow)) repair();
+            return 0;
+        }
+        if (state == Awake && times && io.dead()) { failed = true; why = Silent; rung = 0; repair(); return 0; }
+        if (state == Rests) {
+            const bool asked = io.line();
+            if (wanted && dark && !asked) return look;
+            if (asked) { ++alerts; alerted = true; alertAt = now; had = io.reports(); lifted = io.lifts(); }
+            seconds += (now - since) / 1000;
+            wake();
+            return 0;
+        }
+        if (alerted && now - alertAt >= (io.line() ? drains : hears)) {        // not while it still has something to say
+            alerted = false;
+            // A finger that was gone before it was awake again: what it said of it was the end alone.
+            if (io.reports() == had) { if (++barren >= most) { failed = true; why = Restless; } }
+            else { barren = 0; if (io.lifts() == lifted && io.idle()) { ++taps; io.tap(); } }
+        }
+        if (!wanted && times && !fresh) { fresh = true; rung = 0; repair(); return 0; }        // switched off: as after the start
+        if (!wanted || !dark || failed || alerted || !io.idle()) { since = now; return 0; }
+        if (now - since < before) return 0;
+        ++times;
+        fresh = false;
+        if (io.power(false)) {
+            // Whether it has heard it is not known.
+            if (++refused >= asks) { failed = true; why = Refused; }
+            wake();
+            return 0;
+        }
+        refused = 0;
+        state = Rests;
+        since = now;
+        return look;
+    }
+private:
+    unsigned since = 0, alertAt = 0, had = 0, lifted = 0, barren = 0, refused = 0, rung = 0;
+    bool alerted = false, fresh = true;
+
+    void wake()
+    {
+        const unsigned from = io.ms();
+        for (unsigned i = 0; i < asks; ++i) {
+            if (i) io.pause(10);
+            if (!io.there() || io.power(true) || !io.answers()) continue;
+            state = Awake;
+            since = io.ms();
+            took = since - from;
+            if (took > slowest) slowest = took;
+            return;
+        }
+        failed = true;
+        why = Silent;
+        rung = 0;
+        repair();
+    }
+    void repair()
+    {
+        state = Repairs;
+        ++repairs;
+        io.again(rung >= 2);
+        if (rung < 3) ++rung;
+        since = io.ms();
+    }
+};
+} // namespace surface6

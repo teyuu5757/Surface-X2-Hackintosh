@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
+// drivers/touch/TouchRest.h on a controller that sleeps and wakes as Microsoft's specification says, and on ones that do not: that take no word, do not come back by it, by the start anew or
+// by their reset line, whose line stays low or asks for nothing. The start anew takes its time in this model too (i2c-hid.c: 60 ms, the reset, 60 ms, the description).
+#undef NDEBUG
+#include "../../drivers/touch/TouchRest.h"
+#include <cstdio>
+#include <cstdlib>
+#include <initializer_list>
+using Rest = surface6::TouchRest<struct Panel>;
+static const char *scenario = "";
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s, line %d: %s\n", scenario, __LINE__, #x); exit(1); } } while (0)
+
+struct Panel {
+    Rest rest{*this};
+    unsigned time = 1000;
+    // The controller. WAKES: it asks by its line when a finger comes in its sleep. HEALS: what brings it back, 0 the word, 1 the start anew, 2 the reset line; DEAF: so many words it does not take.
+    bool asleep = false, hangs = false, wakes = false, lineLow = false;
+    bool mute = false, lies = false;            // it takes the word and does not come back; it says no to the word for sleep and sleeps all the same
+    unsigned heals = 0, deaf = 0, refuses = 0, resets = 0, pulses = 0, sleeps = 0, ons = 0, brokenUntil = 0;
+    // The driver: when the start anew is through, 0 not under way; what it has read.
+    unsigned readyAt = 0, seen = 0, ups = 0, told = 0, touchedIn = 0;
+    bool busError = false, other = false;
+    unsigned slow = 0;
+    bool running = true, failed = false, finger = false, queued = false, liftQueued = false, was = false;
+    bool dark = false, wanted = false;
+
+    unsigned ms() const { return time; }
+    void pause(unsigned n) { CHECK(n && n <= 200); time += n; }
+    bool there() { time += 1; asked = true; if (deaf) { --deaf; return false; } return !hangs || mute; }
+    bool asked = false;                         // and answered
+    bool line() const { return lineLow || ((queued || liftQueued) && (!asleep || wakes)); }
+    bool runs() const { return running; }
+    bool dead() const { return failed; }
+    bool idle() const { return running && !was && !line(); }
+    unsigned reports() const { return seen; }
+    unsigned lifts() const { return ups; }
+    void tap() { ++told; }
+    int power(bool on)
+    {
+        CHECK(running || !on || rest.state == Rest::Rests);
+        time += 1;
+        if (!on) { CHECK(wanted && dark); if (refuses) { --refuses; asleep |= lies; return 1; } ++sleeps; asleep = true; if (heals) hangs = true; return 0; }
+        ++ons;
+        CHECK(asked && (!hangs || mute));       // no word to one that is not there
+        asked = false;
+        if (hangs) return 0;
+        asleep = false;
+        return 0;
+    }
+    bool answers() { time += 1; return !asleep && !hangs; }
+    void again(bool pulse)
+    {
+        ++resets;
+        pulses += pulse;
+        if (pulse) time += 160;
+        if (time >= brokenUntil && (heals < 2 || pulse)) hangs = false;
+        running = false;
+        failed = hangs;
+        was = false;                            // the driver lifts what was down
+        readyAt = time + 300;
+    }
+    void touch() { finger = true; queued = true; }
+    void lift() { finger = false; liftQueued = true; }
+    // One round of the driver's loop, and what the finger has done meanwhile.
+    void step()
+    {
+        const unsigned at = time, ms = rest.turn(wanted, dark);
+        if (ms) { CHECK(rest.state == Rest::Rests && asleep && ms <= 50); time += ms; return; }
+        if (!running) {
+            if (!failed && time >= readyAt) { if (hangs) failed = true; else { asleep = false; running = true; } }
+            time += 20;
+        } else {
+            CHECK(!asleep && !hangs);           // never looked at while it sleeps
+            if (busError) { busError = false; running = false; failed = true; time += 20; return; }
+            if (slow) { --slow; time += 130; return; }                                     // a transfer that ran out of time
+            if (other) { other = false; lineLow = false; time += 8; return; }              // a report that is no finger's
+            if (queued) { queued = false; ++seen; was = true; }
+            else if (liftQueued) { liftQueued = false; ++seen; if (was) ++ups; was = false; }
+            else if (lineLow) time += 1;
+            time += 8;
+        }
+        CHECK(time > at);
+    }
+    void run(unsigned for_) { const unsigned end = time + for_; while (int(end - time) > 0) step(); }
+    void rests() { wanted = dark = true; run(3000); CHECK(rest.state == Rest::Rests && asleep); }
+    bool good() const { return running && !asleep && rest.state == Rest::Awake; }
+};
+
+static unsigned cases = 0;
+int main()
+{
+    scenario = "plain";
+    {
+        Panel p; p.run(100000); CHECK(!p.sleeps && !p.ons && !p.resets);
+        p.dark = true; p.run(100000); CHECK(!p.sleeps && !p.ons);                                   // the switch is off: nothing is said to it
+        p.wanted = true; p.run(1900); CHECK(!p.sleeps); p.run(300); CHECK(p.sleeps == 1 && p.asleep);
+        p.run(3600000); CHECK(p.sleeps == 1 && !p.ons);
+        p.dark = false; p.run(60); CHECK(p.good() && p.ons == 1 && p.rest.took <= 5 && !p.resets && p.rest.seconds >= 3600);
+        p.touch(); p.run(50); p.lift(); p.run(50); CHECK(p.ups == 1 && !p.told);
+        for (unsigned i = 0; i < 50; ++i) { p.dark = true; p.run(5000); CHECK(p.asleep); p.dark = false; p.run(1000); CHECK(p.good()); }
+        CHECK(p.sleeps == 51 && !p.rest.failed);
+        // Off again: it is started anew once, and then left alone.
+        p.wanted = false; p.run(2000); CHECK(p.good() && p.resets == 1 && !p.pulses); p.dark = true; p.run(60000); CHECK(p.resets == 1 && p.sleeps == 51 && !p.rest.failed);
+        ++cases;
+    }
+    scenario = "off while it rests";
+    { Panel p; p.rests(); p.wanted = false; p.run(2000); CHECK(p.good() && p.resets == 1); ++cases; }
+    scenario = "a finger that stays keeps it awake";
+    { Panel p; p.touch(); p.run(50); p.wanted = p.dark = true; p.run(60000); CHECK(!p.sleeps); p.lift(); p.run(1900); CHECK(!p.sleeps); p.run(400); CHECK(p.asleep); ++cases; }
+    scenario = "one that asks by its line";
+    for (unsigned down = 0; down < 700; down += 3) {
+        Panel p; p.wakes = true; p.rests(); p.touch();
+        if (down < 50) { p.run(1); } else p.run(down);
+        p.lift(); p.run(1000);
+        // Lit by the finger's own end, or by a word for it, once.
+        CHECK(p.good() && p.rest.alerts == 1 && p.ups + p.told == 1 && !p.rest.failed);
+        p.run(3000); CHECK(p.asleep);
+        ++cases;
+    }
+    // Only the end is left of a finger that was gone at once: the router counts nothing, so it is told.
+    { Panel p; p.wakes = true; p.rests(); p.liftQueued = true; p.run(1000); CHECK(!p.ups && p.told == 1); ++cases; }
+    { Panel p; p.wakes = true; p.rests(); p.slow = 4; p.liftQueued = true; p.run(1500); CHECK(!p.ups && p.told == 1); ++cases; }      // heard of after the 300 ms
+    scenario = "asks with something that is no finger";
+    { Panel p; p.rests(); p.lineLow = p.other = true; p.run(1500); CHECK(!p.told && p.rest.alerts == 1 && p.good()); ++cases; }
+    scenario = "the bus fails after a rest";
+    for (const bool dark : {false, true}) { Panel p; p.rests(); p.dark = false; p.run(1000); CHECK(p.good()); p.dark = dark; p.busError = true; p.run(1500); CHECK(p.good() && p.resets == 1 && p.rest.failed); ++cases; }
+    scenario = "one that does not ask";
+    { Panel p; p.rests(); p.touch(); p.run(200); p.lift(); p.run(5000); CHECK(p.asleep && !p.rest.alerts && !p.told); p.queued = p.liftQueued = false; p.dark = false; p.run(100); CHECK(p.good()); ++cases; }
+    scenario = "a line that asks for nothing";
+    { Panel p; p.rests(); for (unsigned i = 0; i < 40 && !p.rest.failed; ++i) { p.lineLow = true; p.run(60); p.lineLow = false; p.run(4000); } CHECK(p.rest.failed && p.rest.why == Rest::Restless && p.rest.alerts == 5 && p.good() && !p.told && !p.resets); ++cases; }
+    { Panel p; p.rests(); p.lineLow = true; p.run(600000); CHECK(p.good() && p.sleeps == 1 && !p.told); ++cases; }
+    scenario = "the word for sleep is refused";
+    { Panel p; p.refuses = 2; p.wanted = p.dark = true; p.run(6000); p.rests(); CHECK(p.rest.times == 3 && !p.rest.failed); ++cases; }
+    { Panel p; p.refuses = 100; p.wanted = p.dark = true; p.run(600000); CHECK(p.rest.failed && p.rest.why == Rest::Refused && p.refuses == 97 && p.good() && !p.resets); ++cases; }
+    { Panel p; p.refuses = 2; p.lies = true; p.wanted = p.dark = true; p.run(6000); CHECK(!p.rest.failed && p.ons == 2); ++cases; }
+    scenario = "takes the word and does not wake";
+    { Panel p; p.mute = true; p.heals = 1; p.rests(); p.dark = false; p.run(1000); CHECK(p.good() && p.rest.failed && p.resets == 1); ++cases; }
+    scenario = "slow to wake";
+    for (unsigned deaf = 1; deaf <= 2; ++deaf) { Panel p; p.rests(); p.deaf = deaf; p.dark = false; p.run(150); CHECK(p.good() && !p.rest.failed && !p.resets && p.rest.slowest >= 10 * deaf); ++cases; }
+    scenario = "does not wake by the word";
+    for (unsigned heals = 1; heals <= 2; ++heals) {
+        Panel p; p.heals = heals; p.rests(); p.dark = false; p.run(heals == 1 ? 1000 : 3000);
+        CHECK(p.good() && p.rest.failed && p.rest.why == Rest::Silent && p.pulses == (heals == 2));
+        p.touch(); p.run(50); p.lift(); p.run(50); CHECK(p.ups == 1);
+        p.dark = true; p.run(600000); CHECK(p.sleeps == 1 && p.good());                           // no more of it in this start
+        ++cases;
+    }
+    scenario = "gone for a long time";
+    for (unsigned gone : {5000u, 60000u, 3600000u}) {
+        Panel p; p.heals = 1; p.rests(); p.brokenUntil = p.time + gone; p.dark = false; p.run(gone + 12000);
+        CHECK(p.good() && p.rest.failed); CHECK(p.resets < 10 + gone / 8000);
+        ++cases;
+    }
+    scenario = "lit at any moment";
+    for (unsigned at = 1; at < 2400; at += 7) { Panel p; p.wanted = p.dark = true; p.run(at); p.dark = false; p.run(120); CHECK(p.good() && !p.resets); ++cases; }
+    printf("touch rest: %u cases\n", cases);
+}

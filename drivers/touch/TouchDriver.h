@@ -10,6 +10,7 @@
 #include "Gestures.h"
 #include "TouchPace.h"
 #include "TouchPin.h"
+#include "TouchRest.h"
 #include "../../platform/LineWake.h"
 #include "../../platform/WakeLine.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -112,7 +113,49 @@ struct TouchStats {
     bool active;
 };
 
+inline unsigned restWanted = 0;         // debug.surface_touch_rest
 struct TouchDriver {
+    // For TouchRest.h. What is said here goes by the encoders of i2c-hid.h, between two of its steps.
+    struct Panel {
+        TouchDriver &d;
+        unsigned ms() const { return unsigned(uptimeMs()); }
+        static void pause(unsigned ms) { IOSleep(ms); }
+        bool line() const { return attention(&d); }
+        bool runs() const { return d.hid.state == I2C_HID_S_RUNNING; }
+        bool dead() const { return d.hid.state == I2C_HID_S_FAILED; }
+        bool idle() const { return runs() && !d.touched && !d.pressed && !d.rise.left && d.gestures.state == Gestures::Free && !line(); }
+        unsigned reports() const { return d.wholes; }
+        // Two bytes read: what waits for nobody is an empty report. With its line low it is there, and nothing of what it has to say may be taken away.
+        bool there() const { uint8_t w[2]; return line() || !geni_i2c_read(&d.bus, d.hid.cfg.address, w, sizeof(w)); }
+        unsigned lifts() const { return d.router.ups; }
+        void tap() const { if (auto *s = d.platform.shared()) Shared::store(s->taps, d.router.ups + d.rest.taps); }
+        int power(bool on) const
+        {
+            uint8_t word[5];
+            const uint32_t n = i2c_hid_encode_set_power(&d.hid.desc, on ? I2C_HID_POWER_ON : I2C_HID_POWER_SLEEP, word, sizeof(word));
+            return geni_i2c_write(&d.bus, d.hid.cfg.address, word, n, 0);
+        }
+        bool answers() const
+        {
+            const uint8_t at[2] = {uint8_t(d.hid.cfg.desc_register), uint8_t(d.hid.cfg.desc_register >> 8)};
+            uint8_t now[I2C_HID_DESC_BYTES];
+            return !geni_i2c_write(&d.bus, d.hid.cfg.address, at, 2, 1) && !geni_i2c_read(&d.bus, d.hid.cfg.address, now, sizeof(now)) && !memcmp(now, d.hid.desc_raw, sizeof(now));
+        }
+        // What the start does, without its first part: the clocks and pins are as they were. What the system knows of the panel stays, and it has to be the same one.
+        __attribute__((noinline)) void again(bool pulse) const          // out of the loop: its copy of the bus would stand on the stack all the time
+        {
+            if (pulse) d.power.pulse(d.pads, [](unsigned ms) { IOSleep(ms); });
+            const geni_i2c old = d.bus;
+            const geni_i2c_io io = old.io;
+            (void)geni_i2c_start(&d.bus, &io, old.bus_hz, old.irq_policy);      // if it cannot be, the first transfer says so, and this is done again
+            d.bus.saved_irq_en = old.saved_irq_en;                              // what the firmware had, not what we have
+            d.bus.saved_tx_len = old.saved_tx_len;
+            d.bus.saved_rx_len = old.saved_rx_len;
+            d.bus.stats = old.stats;
+            d.hid.init_errors = d.hid.consecutive_errors = d.hid.reinits = d.hid.failure = 0;
+            d.hid.state = there() ? I2C_HID_S_DESC : I2C_HID_S_FAILED;          // nothing is written to one that does not answer
+        }
+    };
     PlatformClient platform;    // the clock votes shared with Bluetooth
     Window ahb, clock, wrap, se, pads;
     geni_i2c bus{};
@@ -137,6 +180,9 @@ struct TouchDriver {
     unsigned late = 0;                      // fingers at the right or the lower edge that the system heard of a little later
     unsigned docks = 0;                     // swipes for the Dock
     uint64_t told = 0;                      // the time of the last touch that the system has heard of
+    Panel panel{*this};
+    TouchRest<Panel> rest{panel};
+    unsigned restSeen = 0, wholes = 0;      // WHOLES: complete looks at the fingers, also at none
     SurfaceTouchScreen *screen = nullptr;
     IONotifier *above = nullptr;
     unsigned savedPads[2]{}, pinMask = 0;
@@ -248,7 +294,7 @@ struct TouchDriver {
         if (stats.contacts != router.downs) screen->tapped(stats.contacts = router.downs);
         if (stats.lifts != router.ups) {
             stats.lifts = router.ups;
-            if (auto *s = platform.shared()) Shared::store(s->taps, router.ups);      // macOS lights the display for a button, and not for a finger
+            if (auto *s = platform.shared()) Shared::store(s->taps, router.ups + rest.taps);      // macOS lights the display for a button, and not for a finger
         }
         pressed = x1etouch::anyTouching(router);
     }
@@ -325,6 +371,7 @@ struct TouchDriver {
             if (stats.lastId == finger.id) ++stats.rejected;
         }
         if (got != Touches::Whole) return;
+        ++wholes;
         const uint64_t stamp = nowUs(nullptr);
         if (now.count && !touched) { begun = now.point[0]; begunAt = stamp; }
         touched = now.count != 0;
@@ -447,10 +494,25 @@ struct TouchDriver {
         stats.stage = 9;
         return i2c_hid_run(&hid) == I2C_HID_R_OK;
     }
+    // Not 0: the controller rests, and is left alone for so many milliseconds (TouchRest.h).
+    __attribute__((noinline)) unsigned rests()
+    {
+        if (!screen) return 0;
+        auto *s = platform.shared();
+        const unsigned ms = rest.turn(s && __atomic_load_n(&restWanted, __ATOMIC_RELAXED), s && Shared::read(s->dark));
+        const unsigned now = rest.times << 16 ^ rest.repairs << 8 ^ rest.alerts << 4 ^ rest.state << 2 ^ unsigned(rest.failed);
+        if (now != restSeen) {
+            restSeen = now;
+            if (log) log->line("Surface M64 touchrest state=%u why=%u failed=%u times=%u seconds=%u took=%u slowest=%u alerts=%u taps=%u repairs=%u hid=%u at=%u\n", rest.state, rest.why,
+                               unsigned(rest.failed), rest.times, rest.seconds, rest.took, rest.slowest, rest.alerts, rest.taps, rest.repairs, hid.state, unsigned(uptimeMs()));
+        }
+        return ms;
+    }
     void run(IOService *service, bool powerMatched)
     {
         if (open(powerMatched)) {
             for (;;) {
+                if (const unsigned ms = rests()) { IOSleep(ms); continue; }
                 const uint32_t had = hid.stats.reports;
                 uint32_t us = i2c_hid_step(&hid);
                 if (hid.state == I2C_HID_S_READY) {
@@ -461,7 +523,10 @@ struct TouchDriver {
                         else pin.end(pads);
                     }
                 }
-                if (us == I2C_HID_NO_WAKE) break;
+                if (us == I2C_HID_NO_WAKE) {
+                    if (!rest.times) break;
+                    us = 20000;                 // it has rested in this start: it is started anew (TouchRest.h)
+                }
                 if (pressed && screen && (hid.state != I2C_HID_S_RUNNING || nowUs(nullptr) - lastContact > 10000000)) {
                     release(); ++stats.lost;
                 }
