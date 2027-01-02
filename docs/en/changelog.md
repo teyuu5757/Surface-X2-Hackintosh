@@ -8,6 +8,17 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.15 (2027-01-02)
+
+**Repairs the switch that made the machine restart in 1.1.14.**
+
+- **`debug.surface_idle_clock=1` no longer stops the kernel.** The other cores are now called with a proper parameter, and again, up to 5 times, if one has not taken the call. A second reading found more, repaired as well: after off and on again a word of the last round does not count in the new one; the function goes on after a sleep that was called off; a clock that could not be set is set again at the next look. Each has a test [host].
+- **`debug.surface_clock_first` goes strictly step by step**: of two who write at once only one counts, and a step does not pass while the cores are too warm or their clock was not measured.
+- **The GPU off between two pictures (`debug.surface_gpu_off=300`): the registers are compared after waking only while there is no job** [host]. 27.3-1.1.14 compared them beside a job as well, and a change of rings makes the registers of the 3D pipes 0 for a moment (measured in 27.3-0.0.19). So that time it probably gave up for nothing [inferred]; another run on the Surface has to confirm it. A comparison that a job comes into does not count. `debug.surface_gpu_offstate` now also has `which=`, all registers that differ, and `spoilt=`, the comparisons that did not count. Still 0 at the start.
+- **The whole GPU off for a dark display (`debug.surface_gpu_off=2`): two mistakes found and repaired** [host]. If the driver ended exactly between two looks, a program got a GPU without power; and the mark that somebody waits for the GPU was cleared by the next sleep, so that this program waited 0.1 s longer. A test now goes through the steps of up to five threads in every order, 2.5 million states, with the driver's own code. It covers the order of the steps, not the reordering a processor does. This value has never been on on the Surface; leave it alone in 1.1.14.
+- Both switches are still 0 at the start.
+- The core is unchanged [host].
+
 ## 27.3-1.1.14 (2027-01-02)
 
 **The fourth batch for a more economical balanced mode: a group of cores without work can fall to its lowest clock at once, the disk stays out of its deep rest while somebody uses the machine, and the whole GPU can be taken down while the display is dark. The first and the last are new switches, off at the start.**
@@ -20,6 +31,12 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - **Beside a film another program's first job for the GPU no longer runs at the low clock to its end.** "150 ms without a job" was counted for all programs together, and a film hands in jobs all the time, so nobody else ever had such a rest: half a millisecond of work took 0.95 to 1.75 ms [measured, 1.1.10]; that this is why was read in the code [inferred]. Now each program's own rest counts.
 - **The rehearsal of the GPU's switching off (`debug.surface_gpu_off=1`) counts who was there**: what let each access through, and the registers that are checked after a real one are compared 17 times. Until now it could say that nobody was refused, but not whether anybody had come.
 - The core is unchanged [host].
+- **Do not switch `debug.surface_idle_clock` on in this version**, and leave `debug.surface_clock_first` alone. Writing 1 stops the kernel at once: the driver calls the other cores with an empty parameter, which the kernel does not allow [source]. It was written once on the Surface, which restarted within seconds [measured] and left no crash record; why there is none is not known. Both are 0 at the start, and this code does not run then. Repaired in 27.3-1.1.15.
+- Confirmed on the Surface [measured]:
+  - **The GPU really went off between two pictures** (`debug.surface_gpu_off=300`, for the first time). Beside a film it was off for 53 % of the time; the GPU took 0.46 W instead of 0.97 / 0.89 W (once before and once after), the whole machine 10.58 W instead of 11.24 / 10.98 W, and the film ran at 119.8 pictures a second. While a window is dragged or a page scrolled it is off for less than 2 % of the time. It wakes in 0.25 ms on average and 1.8 ms at the longest, more than the 1 ms that was set as the limit. After 2049 times the driver found a register that was another after waking (0x9e64, 0 instead of 2) and gave up by itself; the GPU went on working. So it is still 0 at the start.
+  - The rehearsal before it was clean both times: no access without permission, and all 17 comparisons the same.
+  - Beside a film, half a millisecond of GPU work of another program after a rest takes 0.67 ms without the saving and 0.68 ms with it: repaired. Two milliseconds of work take 2.50 ms instead of 1.83, still 37 % longer; with 8 ms no difference can be told.
+  - **The disk's rest, light and deep, saves 0.14 W**, between 0.06 and 0.23 W: still desktop, whole machine 6.1 W, 20 blocks with the switches taking turns. The empty USB port's rest gave 0.07 W, between −0.04 and 0.18 W, so it cannot be said yet that it saves anything. What the deep rest adds to the light one was not measured by itself.
 
 ## 27.3-1.1.13 (2027-01-02)
 
@@ -33,6 +50,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
   - Six seconds after the start the 80 % that is set in macOS was with the SAM, which took it and read back 80 %, without an error. After that the battery was emptied with about 1.2 A, on the charger. Whether it stops at 80 % has not been seen yet.
   - On a still desktop both groups of cores are at 902 MHz for 93 to 98 % of the time (two looks of 12 seconds). In 1.1.11, with `debug.surface_quiet` at 0, the faster group stayed at 4032 MHz.
   - With a film in the browser the whole machine takes 9.6 to 9.8 W (two looks of 15 seconds). It ran from the battery then, so this is not directly comparable with the 10.4 to 12.7 W measured on the charger before.
+  - The disk's rest and the USB port's rest, each by itself, beside a film, three looks of 25 seconds each: neither 9.81 W (9.67 to 10.09), the disk alone 9.72 W (9.66 to 9.85), USB alone 9.84 W (9.68 to 10.11). One and the same setting differs by 0.4 W, so this cannot tell what either saves; one look on 1.1.12 had shown 0.38 W for both together, which was not seen again.
 
 ## 27.3-1.1.12 (2027-01-02)
 

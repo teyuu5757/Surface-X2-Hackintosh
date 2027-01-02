@@ -79,7 +79,7 @@ int main()
         g.refused=g.refusedAt=~0u;
         for (auto &n:g.passed) n=~0u;
         OffNote::say(s,g,struct_wakes{~0u,~0u,~0u},~0u);
-        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room-1 && text.rfind("waits=ffffffff")+14==text.size() && text.find(" refusedat=ffffffff ")!=std::string::npos);
+        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room-1 && text.rfind("which=ffffffff,ffffffff,ffffffff spoilt=4294967295")+50==text.size() && text.find(" refusedat=ffffffff ")!=std::string::npos);
     }
     {
         using m7::PictureNote;

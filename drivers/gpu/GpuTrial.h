@@ -660,12 +660,15 @@ template<class IO, class Pool> struct Trial {
     unsigned offKept[offMost]{}, offCount=0;
     bool offCompare(bool first) {
         unsigned n=0;
-        off.unlike=0;
+        off.unlike=off.which[0]=off.which[1]=off.which[2]=0;
         const auto one=[&](unsigned pipe,unsigned reg) {
             const unsigned v=io.rd(reg);
             if (n<offMost) {
                 if (first) offKept[n]=v;
-                else if (offKept[n]!=v && !off.unlike++) {off.unlikeAt=pipe<<16|reg;off.was=offKept[n];off.is=v;}
+                else if (offKept[n]!=v) {
+                    if (!off.unlike++) {off.unlikeAt=pipe<<16|reg;off.was=offKept[n];off.is=v;}
+                    if (n<96) off.which[n/32]|=1u<<n%32;
+                }
             }
             ++n;
         };
@@ -675,11 +678,29 @@ template<class IO, class Pool> struct Trial {
         if (first) offCount=n;
         return ok && n<=offMost && n==offCount && !off.unlike;
     }
-    // Behind a start of the GMU that has been asked to: GX is still held, as since startMicro(), and is let go here.
+    // The same while nothing is under way. Every change of rings takes the registers of the 3D pipes from them, and the CP puts them back a moment later (measured, 27.3-0.0.19); 27.3-1.1.14 looked at such
+    // moments as well, and gave up because of ten that read 0.
+    enum Looked : unsigned {Same,Unlike,Spoilt};    // SPOILT: a job was there, or came into it, and it says nothing
+    unsigned offLooked(bool first) {
+        if (turnip::pending()) return Spoilt;
+        const unsigned jobs=turnip::load().jobs;
+        const bool same=offCompare(first);
+        if (!turnip::pending() && turnip::load().jobs==jobs) return same ? Same:Unlike;
+        ++off.spoilt;
+        return Spoilt;
+    }
+    // Behind a start of the GMU that has been asked to: GX is still held, as since startMicro(), and stays so until the first pause. Then it is looked at, and let go.
+    bool offDue=false;
     void offBegin() {
         if (!off.us) return;
-        if (!offCompare(true)) {offFail(OffState::NoAnswer);return;}
         off.state=OffState::Trying;
+        offDue=true;
+    }
+    void offStart() {
+        const unsigned looked=offLooked(true);
+        if (looked==Spoilt) return;
+        offDue=false;
+        if (looked!=Same) {offFail(OffState::NoAnswer);return;}
         off.looks=off.tries=0;off.compared=off.entries;off.wasDark=false;
         io.guard.vote(true);
         offHeld=1;
@@ -698,7 +719,7 @@ template<class IO, class Pool> struct Trial {
     void offOpen() {
         io.guard.store(io.guard.on,OffGate::Open);
         if (offHeld) io.guard.vote(false);
-        offHeld=0;off.us=0;
+        offHeld=0;off.us=0;offDue=false;
     }
     // At each round of the service, with what was asked for (debug.surface_gpu_off). The GMU learns of it only when it starts, and that is done as after a hang (turnipRevive), with nothing under way.
     // False: the GPU did not come back.
@@ -706,6 +727,7 @@ template<class IO, class Pool> struct Trial {
     bool offLook() {
         const unsigned now=io.ticks();
         if (io.guard.read(io.guard.on)==OffGate::Guarded) offWatch(now);
+        else if (offDue) offStart();
         if (off.state==OffState::Rehearsal) offRehearse(now);
         const unsigned want=off.state==OffState::Ended ? 0:io.offWish(off.us);
         off.waiting=false;
@@ -783,7 +805,7 @@ template<class IO, class Pool> struct Trial {
             if (off.napDown<down-begin) off.napDown=down-begin;
             ++off.naps;
             io.offSay(off);
-            while (soft && !io.leaving() && io.resting() && !turnip::wanted() && io.offWish(off.us)==OffState::slumber) {turnip::rest(20);(void)turnip::lifted();}
+            while (soft && !io.leaving() && io.resting() && io.offWish(off.us)==OffState::slumber && turnip::quiet(20)) {}
             const unsigned up=io.ticks();
             good=turnipStir() && turnipAgain();
             const unsigned end=io.ticks();
@@ -816,20 +838,24 @@ template<class IO, class Pool> struct Trial {
     void offRehearse(unsigned now) {
         if (off.compares>=offChecks || turnip::pending() || (off.compares && now-offCheckAt<1000000) || !offHold()) return;
         offCheckAt=now;
-        if (!offCompare(!off.compares)) ++off.tries;
-        ++off.compares;
+        const unsigned looked=offLooked(!off.compares);
         offLet();
+        if (looked==Spoilt) return;
+        off.tries+=looked==Unlike;
+        ++off.compares;
     }
     void offWatch(unsigned now) {
         off.look((io.rd(0x1f7e8)&3)!=0,now);
         if (io.guard.read(io.guard.refused)) {offFail(OffState::NoVote);return;}
-        // It was off, and a job has woken it: is everything there again? The CP may still be at it, so once is not enough.
-        if (off.state!=OffState::Trying || off.entries==off.compared || off.wasDark) return;
+        // It was off, and a job has woken it: is everything there again? The CP may still be at it, so once is not enough. If the vote found it off once more, no job has woken it, and nothing is looked at.
+        if (off.state!=OffState::Trying || off.entries==off.compared || off.wasDark || turnip::pending()) return;
+        const unsigned found=off.held;
         if (!offHold()) {offFail(OffState::NoAnswer);return;}
-        const bool same=offCompare(false);
+        const unsigned looked=off.held==found ? offLooked(false):Spoilt;
         offLet();
+        if (looked==Spoilt) return;
         off.compared=off.entries;
-        if (same) off.state=OffState::On;
+        if (looked==Same) off.state=OffState::On;
         else if (++off.tries>=4) offFail(OffState::Differs);
     }
     // A row of the frequency table. Of the service's thread.

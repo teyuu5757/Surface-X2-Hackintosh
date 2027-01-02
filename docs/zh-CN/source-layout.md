@@ -52,6 +52,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
     - `patches/0034` 同时告诉驱动这个程序自己有多久没交任务。在此之前，150 ms 是把所有程序合起来算的；影片一直在交任务，所以旁边别的程序的第一个任务从来不会升频。
     - `diagnostics/gpusurfaces.mm` 检查表面的内容是否完好：内核会在停顿之后、内存紧张时、主人放手时收回表面的内存页，再交还给 GPU。
   - `SurfaceTurnip.cpp`（以及 `SurfaceTurnip.h`、`X285Lists.h`、启动自测 `RingChecks.h`）在 GPU 上电之后接手：换到核心的页表、装微码、启动命令环和核心。GPU 卡死时由 `halt` 和 `revive` 让核心停下、再接着跑。
+    - `Doze.h` 管谁能用 GPU、暗屏时什么时候能把它停下来：有任务的程序先登记、再看 GPU 是否睡着，服务线程的先后正好相反。`tests/gpu/doze.cpp` 用同一份代码，把最多五个线程的步骤按所有可能的先后顺序都走一遍；`test_doze.py` 还会故意改错它，每个错误都必须被发现。
   - `build.py` 在 Mac 上编译驱动包、上游的测试程序和 `SurfaceTurnip.app`（`tool.m`），`build.py rings` 运行命令环的测试。`kernel_objects.py` 把内核部分编成目标文件，由 `kernel/collection.py` 链接进显示扩展。
   - `microcode.c` 和 `build.py microcode` 在 Mac 上用 Mesa 的模拟器执行命令处理器自己的微码，检查它怎样处理我们的初始化包和寄存器清单。微码和它的反汇编不进仓库。
   - 命令环能不能切换由 `drivers/gpu/RingTrial.h` 逐次启动记在磁盘上（`/private/var/log/surface-rings-<版本>.txt`）：和桌面一起运行一分钟并切换 200 次才算可用。GPU 启动时失败，下次开机就改回一个命令环；启动成功以后出事，第二次才改回。

@@ -481,7 +481,7 @@ def kernel():
     sources as they are here and gives the objects back to work/kernel. Nothing links or starts them."""
     name, inside = sources()
     out = WORK / 'kernel'
-    for part in ('kernel_objects.py', 'SurfaceTurnip.cpp', 'SurfaceTurnip.h', 'RingChecks.h', 'X285Lists.h'):
+    for part in ('kernel_objects.py', 'SurfaceTurnip.cpp', 'SurfaceTurnip.h', 'Doze.h', 'RingChecks.h', 'X285Lists.h'):
         inside('bash', '-c', 'mkdir -p drivers/gpu/turnip && cat > "$1"', '--', f'drivers/gpu/turnip/{part}', input=(HERE / part).read_bytes())
     inside('python3', '-B', 'drivers/gpu/turnip/kernel_objects.py', f'{THERE}/tm', f'{THERE}/hw', f'{THERE}/out')
     if out.exists():

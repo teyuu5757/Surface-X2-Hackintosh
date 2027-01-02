@@ -97,7 +97,7 @@ def journal(data):
             found["ease"].append({key: numbers(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
         elif rest.startswith("off "):         # since 27.3-1.1.10: a GPU that switches itself off (GpuOff.h)
             row = dict(part.split("=", 1) for part in rest[4:].split())
-            found["off"].append({key: value if key == "note" else numbers(value) if key == "passed" else int(value, 16 if key in ("refusedat", "unlikeat", "was", "is", "napwhy", "waits") else 10)
+            found["off"].append({key: value if key == "note" else numbers(value) if key == "passed" else [int(word, 16) for word in value.split(",")] if key == "which" else int(value, 16 if key in ("refusedat", "unlikeat", "was", "is", "napwhy", "waits") else 10)
                                  for key, value in row.items()})
         elif rest.startswith(("pictures ", "would ")) and found["ease"]:       # since 27.3-1.1.7 in lines of their own behind it
             name, _, parts = rest.partition(" ")
@@ -278,7 +278,8 @@ def main(arguments):
         if row["refused"]:
             print("    %d ACCESSES WITHOUT A VOTE, the last a %s of %x" % (row["refused"], "write" if row["refusedat"] >> 31 else "read", row["refusedat"] & 0x7fffffff))
         if row["unlike"]:
-            print("    %d registers were not as before, the first %x of pipe %d: %x, now %x" % (row["unlike"], row["unlikeat"] & 0xffff, row["unlikeat"] >> 16, row["was"], row["is"]))
+            print("    %d registers were not as before, the first %x of pipe %d: %x, now %x%s" % (row["unlike"], row["unlikeat"] & 0xffff, row["unlikeat"] >> 16, row["was"], row["is"],
+                  "; of those compared, number " + ", ".join(str(n) for n in range(96) if row["which"][n // 32] >> n % 32 & 1) if "which" in row else ""))
     for row in found["other"][-1:]:
         print("  pictures of another size than the panel's: %d shown in its middle, %d scaled, %d not shown; the last %d x %d, format %s, for the system at %d, %d" % (
               row["centred"], row.get("scaled", 0), row["refused"], row["size"] >> 16, row["size"] & 65535, row["format"].to_bytes(4, "big").decode("latin-1") if row["format"] >> 24 > 31 else hex(row["format"]),
