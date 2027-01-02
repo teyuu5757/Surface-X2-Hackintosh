@@ -11,6 +11,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
+#include <arm/machine_routines.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
 #include <sys/errno.h>
@@ -62,11 +63,30 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_boot_wdog, CTLTYPE_INT | CTLFLAG_RW | CT
 #if M5_PORT == 2
 
 // In the emulator only: root writes debug.surface_end=1, and the system ends as with an empty battery (tests/system/run_internal.py off WORK empty).
+// 2 and 3: it crashes as it did on the Surface with 27.3-1.1.14, when a driver's thread that had switched the interrupts off called another processor without a parameter, which ends in panic()
+// (off WORK crash driver). With 3 all the others stand still with their interrupts off as well, so that none of them answers.
+extern "C" kern_return_t cpu_xcall(int cpu, void (*what)(void *), void *with);
+static void crashAsDriver(void *all, wait_result_t)
+{
+    static unsigned stand;
+    if (all) for (int i = 0; i <= ml_get_max_cpu_number(); ++i) {
+        if (i == ml_get_cpu_number_local()) continue;
+        (void)cpu_xcall(i, [](void *) { (void)ml_set_interrupts_enabled(FALSE); for (;;) __asm__ volatile("wfe"); }, &stand);
+    }
+    IOSleep(all ? 50 : 1);
+    (void)ml_set_interrupts_enabled(FALSE);
+    (void)cpu_xcall(ml_get_cpu_number_local() ? 0 : 1, [](void *) {}, nullptr);
+}
 static int endSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
     int wanted = 0, err = SYSCTL_OUT(req, &wanted, sizeof(wanted));
     if (err || !req->newptr) return err;
     if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted == 2 || wanted == 3) {
+        thread_t t;
+        if (kernel_thread_start(crashAsDriver, wanted == 3 ? static_cast<void *>(&t) : nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);
+        return 0;
+    }
     return wanted == 1 && surface6::endNow() ? 0 : EINVAL;
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_end, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, endSwitch, "I", "Ends the system");

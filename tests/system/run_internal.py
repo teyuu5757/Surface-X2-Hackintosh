@@ -27,7 +27,9 @@
                                               load: 27.3-0.2.5, six programs write at once, all is read back from the disk and compared, and then as
                                               with empty.
                                               crash: 27.3-0.7.4, a program asks the kernel to crash; its last words have to be on the start partition,
-                                              and nothing else there may be different.
+                                              and nothing else there may be different. "crash driver": a driver's thread does, with the interrupts off;
+                                              "crash stuck": and no other processor answers any more.
+                                              "crash trip": the last words themselves crash the first time, as on the Surface with 27.3-1.1.14.
                                               memory: 27.3-0.8.1, a program takes 6 GB, reads back what it wrote, and the system has
                                               to be alive afterwards. "memory old": the swap files where they were
                                               before, to see it stand still.
@@ -801,7 +803,8 @@ def compressed(said, size):
     assert len(counts) == 2 and counts[0][0] > 10000 and counts[1][1] > counts[0][1] + 10000, f"the system had no need to compress: {counts}"
 
 
-def off(work, how, old=False):
+def off(work, how, old=False, kind=""):
+    """OLD: with memory. KIND: with crash, "driver", "stuck" or "trip"."""
     load, how = how == "load", "empty" if how == "load" else how
     facts, disk = json.loads((work / "facts.json").read_text()), work / f"off-{how}"
     shutil.rmtree(disk, ignore_errors=True)
@@ -843,7 +846,8 @@ sysctl vm.swapusage >>/{MARK}.txt; sync; /sbin/shutdown -h now""")
                 shutil.copyfile(ROOT / "diagnostics/pages.sh", folder / "pages.sh")
                 service(data, f"/bin/sh /usr/local/libexec/surface-pages/pages.sh quick 1 >/{MARK}.txt 2>&1; sync; /sbin/shutdown -h now")
             if how not in ("memory", "compress", "pages"):
-                service(data, f"sleep 5; /{program} yes >/{MARK}.txt 2>&1; sync; /sbin/shutdown -h now" if how == "crash" else f"""cd /; dd if=/dev/urandom of=/{MARK} bs=1048576 count=16
+                service(data, f"sleep 5; sync; sleep 2; /usr/sbin/sysctl {dict(driver='debug.surface_end=2', stuck='debug.surface_end=3', trip='debug.surface_words_trip=1 debug.surface_end=2')[kind]} >/{MARK}.txt 2>&1" if kind else
+                        f"sleep 5; /{program} yes >/{MARK}.txt 2>&1; sync; /sbin/shutdown -h now" if how == "crash" else f"""cd /; dd if=/dev/urandom of=/{MARK} bs=1048576 count=16
 shasum -a 256 /{MARK} >/{MARK}.txt
 /usr/sbin/sysctl debug.surface_end=1 >>/{MARK}.txt 2>&1
 while :; do date >>/{MARK}.txt; done
@@ -868,7 +872,9 @@ while :; do date >>/{MARK}.txt; done
             size = len(last_words.content())
             assert now[:at] == was[:at] and now[at + size:] == was[at + size:], "it wrote somewhere else, too"
             facts_, text = last_words.words(io.BytesIO(now))
-            assert facts_ and facts_["times"] == 1 and "a crash that was asked for" in text, (facts_, text[-2000:])
+            assert facts_ and facts_["times"] == 1 and ("cannot have null func/param" if kind else "a crash that was asked for") in text, (facts_, text[-2000:])
+            assert "Surface trace, panic() is at" in text and ("the last words have crashed themselves" in text) == (kind == "trip"), text[-3000:]
+            assert kind == "trip" or "Surface journal:\nSurface M61 a line that waits for the next beat\n" in text, text[-3000:]
             print("  " + str(facts_), *text[max(text.find("panic("), 0):].split("\n")[:12], sep="\n  ", flush=True)
         if how == "sleep":
             with data_volume(disk / "nvme.img", "readOnly") as data:
@@ -1047,7 +1053,7 @@ if __name__ == "__main__":
     if options.what in ("prepare", "installed"):
         prepare(options.work, *map(Path, options.rest), installed=options.what == "installed")
     elif options.what == "off":
-        back(options.work) if options.rest[0] == "back" else off(options.work, options.rest[0], options.rest[1:] == ["old"])
+        back(options.work) if options.rest[0] == "back" else off(options.work, options.rest[0], options.rest[1:] == ["old"], options.rest[1] if options.rest[0] == "crash" and options.rest[1:] else "")
     elif options.what == "files":
         files(options.work, *map(Path, options.rest))
     elif options.what == "trial":

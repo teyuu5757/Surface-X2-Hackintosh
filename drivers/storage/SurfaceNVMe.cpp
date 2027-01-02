@@ -161,7 +161,9 @@ private:
     unsigned *asked;            // for the processor's clock (drivers/cpu/CpuScale.h)
     SurfaceNVMeDisk *disk;
     Request *spare, *unused;
-    bool shown, closing, closed, root, told;
+    bool shown, closing, closed, root;
+    unsigned tries;             // how often the last words have been begun
+    const surface6::Shared *kept;       // for them, found while that could still be asked for
     int links, rests, lends;    // what was last asked of the link and of the disk (diskLink, diskRest, diskMemory)
     int restSaid;               // the last of them that is in the journal
     surface6::DiskNap nap{};
@@ -327,33 +329,53 @@ void SurfaceNVMe::listen()
     x1e_klog_pos = n;
     __asm__ volatile("dsb sy" ::: "memory");
     x1e_klog_cap = W::pages * W::page;
+    kept = platform.shared();
+#if M5_PORT == 2
+    static surface6::Shared stand;
+    static const char waits[] = "Surface M61 a line that waits for the next beat\n";
+    if (!kept) { stand.lines = waits; stand.lineBytes = sizeof(waits) - 1; kept = &stand; }
+#endif
     one = this;
     x1e_klog_flush_fn = crashed;
     platform.line("Surface M64 lastwords ready at=%llu\n", words.at);
 }
 // By the kernel's core, at the end of a crash, and also of every restart and halt: there the disk has been told already, and there is nothing to tell.
+#if M5_PORT == 2
+// In the emulator only: with debug.surface_words_trip=1 the last words stumble the first time over what they did from 27.3-1.1.10 to 1.1.14 (tests/system/run_internal.py off WORK crash trip).
+static int trips = 0;
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_words_trip, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &trips, 1, diskSwitch, "I", "The last words stumble");
+#endif
+// Nothing that takes a lock, asks for memory or calls another driver by its name: the kernel then crashes once more, and that is the end of it. So it was from 27.3-1.1.10 to 1.1.14, which
+// asked the platform's driver for Shared here: no crash of those versions left a word. What is needed is found in listen().
+// Should it crash in here all the same, the kernel comes by once more, and then there is nothing but the writing.
 void SurfaceNVMe::crashed()
 {
     using W = surface6::LastWords;
     auto *d = one;
-    if (!d || d->closing || __atomic_exchange_n(&d->told, true, __ATOMIC_ACQ_REL)) return;
+    if (!d || d->closing) return;
+    const unsigned before = __atomic_fetch_add(&d->tries, 1, __ATOMIC_ACQ_REL);
+    if (before > 1) return;
     const auto say = [](char c) { x1e_klog_buf[x1e_klog_pos % x1e_klog_cap] = c; x1e_klog_pos = x1e_klog_pos + 1; };
+    if (before) for (const char *t = "\nSurface: the last words have crashed themselves\n"; *t; ++t) say(*t);
     // The reason, for it may not have come to the console: whoever held the console's lock stands still.
-    if (debugger_panic_str && debugger_panic_args) {
+    else if (debugger_panic_str && debugger_panic_args) {
         static char text[512];
         (void)vsnprintf(text, sizeof(text), debugger_panic_str, *debugger_panic_args);
         for (const char *t = "\nSurface reason: "; *t; ++t) say(*t);
         for (const char *t = text; *t; ++t) say(*t);
         say('\n');
     }
+    if (!before) (void)W::trace(uint64_t(__builtin_frame_address(0)), uint64_t(&panic) | 0xffffff8000000000ULL,
+                   [](uint64_t from, void *to, unsigned n) { return unsigned(ml_nofault_copy(from, vm_offset_t(to), n)); },
+                   say);
+#if M5_PORT == 2
+    if (trips && !before) { surface6::Shared *at = nullptr; (void)d->callPlatformFunction(surface6::PlatformClient::shareCall, false, &at, nullptr, nullptr, nullptr); }
+#endif
     // What waited to be written in the journal.
-    if (const auto *s = d->platform.shared()) if (const unsigned n = surface6::Shared::read(s->lineBytes); s->lines && n <= 16384) {
+    if (const auto *s = before ? nullptr : d->kept) if (const unsigned n = surface6::Shared::read(s->lineBytes); s->lines && n <= 16384) {
         for (const char *t = "\nSurface journal:\n"; *t; ++t) say(*t);
         for (unsigned i = 0; i < n; ++i) { char c; if (ml_nofault_copy(vm_offset_t(s->lines + i), vm_offset_t(&c), 1) != 1) break; say(c); }
     }
-    (void)W::trace(uint64_t(__builtin_frame_address(0)), uint64_t(&panic) | 0xffffff8000000000ULL,
-                   [](uint64_t from, void *to, unsigned n) { return unsigned(ml_nofault_copy(from, vm_offset_t(to), n)); },
-                   say);
     (void)d->reader.settle(2000000);
     (void)d->words.write(x1e_klog_buf, x1e_klog_cap, x1e_klog_pos, 1, surface6::uptimeMs(), SURFACE_VERSION, Reader::dataBytes / W::page,
                          [d](unsigned i, const uint8_t *from) { memcpy(d->data(0) + i * W::page, from, W::page); },
@@ -373,6 +395,9 @@ bool SurfaceNVMe::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_disk_rest);
     sysctl_register_oid(&sysctl__debug_surface_disk_memory);
     sysctl_register_oid(&sysctl__debug_surface_disk_look);
+#if M5_PORT == 2
+    sysctl_register_oid(&sysctl__debug_surface_words_trip);
+#endif
     surface6::HealthNote::begin();
     // The card's driver may already be on its way.
     if (platform.find(0)) expect();
