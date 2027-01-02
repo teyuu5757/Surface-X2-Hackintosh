@@ -197,6 +197,9 @@ static Seen lockScreen(int floor, int gap, bool tell)
 #define SAYS(x) (hw.has(x) != nullptr)
 int main(int argc, char **argv)
 {
+    // As the driver starts since 27.3-1.1.12. What follows says itself which rule it is about.
+    assert(quietWanted == 1);
+    quietWanted = 0;
     if (argc > 1 && !strcmp(argv[1], "desk")) {
         deskSeconds = 90;
         for (const auto scene : {Desk::Wallpaper, Desk::Drag, Desk::Still}) for (const auto event : {Desk::None, Desk::Program, Desk::Single, Desk::Twelve, Desk::Waits}) {

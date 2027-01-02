@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.1.10. The charge limit that somebody sets in macOS, and the SAM that keeps it, for it is the SAM that charges the battery here.
+// 27.3-1.1.12. The charge limit that somebody sets in macOS, and the SAM that keeps it, for it is the SAM that charges the battery here.
 //
 // The SAM's two commands, in its category for the battery (2), were found in Windows' drivers by the people of linux-surface and written down in public (linux-surface/kernel,
 // pull request 167; facts only, no code is from there):
