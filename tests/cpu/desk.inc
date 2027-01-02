@@ -14,6 +14,7 @@ struct Desk {
     enum Event : unsigned { None, Program, Single, Twelve, Waits, Mixed };
     static constexpr unsigned stride = 50, back = 20, threads = 32;     // BACK: from here on they are in the background
     unsigned behind = 0;                // so many of those never rest. They give way to others
+    bool utility = false;               // and are of the class "utility"
     Scene scene = Wallpaper;
     Event event = None, kind = None;    // KIND: what is going on just now
     unsigned every = 5000;              // milliseconds from one event to the next
@@ -80,7 +81,7 @@ struct Desk {
         // The scheduler says it when a core has no thread any more, or one again.
         for (unsigned c = 0; c < 12; ++c) if (const bool none = on[c] < 0, hers = on[c] >= int(back); heard.csw) {
             static perfcontrol_thread_data off, came;
-            came.perfctl_class = none ? PERFCONTROL_CLASS_IDLE : hers ? PERFCONTROL_CLASS_BACKGROUND : PERFCONTROL_CLASS_UI;
+            came.perfctl_class = none ? PERFCONTROL_CLASS_IDLE : hers ? utility ? PERFCONTROL_CLASS_UTILITY : PERFCONTROL_CLASS_BACKGROUND : PERFCONTROL_CLASS_UI;
             if (none != without[c] || hers != rear[c]) { without[c] = none; rear[c] = hers; heard.csw(none ? IDLE : CONTEXT_SWITCH, c, mach_absolute_time() + 1, 0, &off, &came, nullptr, nullptr); }
             if (!none && heard.state_update && now / 10000 != (now + us) / 10000) heard.state_update(QUANTUM_EXPIRY, c, mach_absolute_time() + 1, 0, &came, nullptr);
         } else rear[c] = hers;

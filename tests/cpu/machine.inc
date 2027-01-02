@@ -117,7 +117,7 @@ struct Machine {
             assert(from < all);
             if (what == NoTable) break;
             out[n++] = here | (all - from - here) << 16;
-            for (unsigned i = from; i < from + here; ++i) { out[n++] = i + 1; n += 2; out[n++] = khz(in[0], i); out[n++] = i; }
+            for (unsigned i = from; i < from + here; ++i) { out[n++] = i + 1; out[n++] = 100 * in[0] + i; ++n; out[n++] = khz(in[0], i); out[n++] = i; }
             break; }
         case 5: assert(what == Lowered && chan[5] == 16 && in[0] == 0 && in[1] == 18 && in[2] == 0); highest[0] = in[1]; limited[0] = true; ++raises; break;
         case 6: out[n++] = highest[in[0]]; out[n++] = 0; break;
@@ -173,6 +173,7 @@ struct perfcontrol_cpu_counters;
 typedef void (*sched_perfcontrol_csw_t)(perfcontrol_event, uint32_t, uint64_t, uint32_t, perfcontrol_thread_data *, perfcontrol_thread_data *, perfcontrol_cpu_counters *, uint64_t *);
 typedef void (*sched_perfcontrol_state_update_t)(perfcontrol_event, uint32_t, uint64_t, uint32_t, perfcontrol_thread_data *, uint64_t *);
 struct sched_perfcontrol_callbacks { unsigned long version; sched_perfcontrol_csw_t csw; sched_perfcontrol_state_update_t state_update; };
+static bool listensForBack();        // the driver listens for what threads in the background do, and for nothing else
 static sched_perfcontrol_callbacks heard;
 static unsigned registered;
 static void sched_perfcontrol_register_callbacks(sched_perfcontrol_callbacks *c, unsigned long size) { assert(!size && (!c || (c->version == 5 && c->csw))); heard = c ? *c : sched_perfcontrol_callbacks{}; hw.listens = c; registered += c != nullptr; }
@@ -305,7 +306,7 @@ struct PlatformClient {
         if (hw.lines.empty() && !strcmp(t, "Surface M61 unused there=0 ran=0 off=0 stuck=0\n")) return;
         hw.lines.push_back(t);
         // Saving or performance: the scheduler's call is off before the levels of the mode are set, not a look later.
-        if (const char *now = strstr(t, "cpumode at=") ? strstr(t, "now=") : nullptr) assert(now[4] == '0' || !heard.csw);
+        if (const char *now = strstr(t, "cpumode at=") ? strstr(t, "now=") : nullptr) assert(now[4] == '0' || (now[4] == '1' && listensForBack()) || !heard.csw);
     }
 };
 }
