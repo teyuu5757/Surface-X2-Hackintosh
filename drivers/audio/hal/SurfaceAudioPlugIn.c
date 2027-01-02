@@ -59,6 +59,9 @@ static _Atomic(UInt32) gDirections;
 static atomic_bool gReady;
 static Loudness gLoudness;      /* these two: touched by the thread that plays, and before it starts */
 static Voice gVoice;
+static M8VoiceValues gValues;   /* what the driver says, if it is right */
+static uint32_t gSerial;        /* of the values that have been looked at, */
+static bool gRight;             /* and whether they are there and right */
 static bool available(AudioObjectID deviceID) {
     return deviceID == kSpeakers ? (gDirections & (1u << M8Playback)) != 0 :
            deviceID == kMicrophones && (gDirections & (1u << M8Capture)) != 0;
@@ -562,6 +565,35 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o, p
     }
 }
 
+/* ---- The speakers' sound (Voice.h) --------------------------------------- */
+
+/* Values that have come since, looked at as a whole. True: there are others than before, or none any more. */
+static bool valuesChange(Device *dev, bool first) {
+    const M8VoiceValues *from = (const M8VoiceValues *)(const void *)((const uint8_t *)dev->status + M8VoiceAt);
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint32_t turn = M8_LOAD(&from->turn);
+        if (!first && __atomic_load_n(&from->serial, __ATOMIC_RELAXED) == gSerial) return false;
+        if (turn & 1u) continue;
+        M8VoiceValues now;
+        memcpy(&now, from, sizeof(now));
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (turn != __atomic_load_n(&from->turn, __ATOMIC_RELAXED)) continue;
+        const unsigned why = now.serial ? voice_refuse(&now) : 0;
+        gSerial = now.serial;
+        gValues = now;
+        gRight = now.serial && !why;
+        __atomic_store_n(&dev->client->voiceWhy, why, __ATOMIC_RELAXED);
+        M8_STORE(&dev->client->voiceSerial, now.serial);
+        return true;
+    }
+    return false;                       /* just being written: with the next piece */
+}
+/* What works now. Values that are not right switch all of it off. */
+static unsigned voiceParts(const Device *dev) {
+    const unsigned parts = M8_LOAD(&dev->status->voice) & M8VoiceAll;
+    return gSerial && !gRight ? 0 : gSerial ? parts : parts & ~(unsigned)M8VoiceBends;
+}
+
 /* ---- IO lifecycle & realtime mix/capture -------------------------------- */
 
 /* For one that begins, or has ended: the table of those that are to be told of two beats. Without a place in it one waits for the next beat. */
@@ -593,8 +625,9 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
             dev->primed = false;
             if (o == kSpeakers) {
                 loudness_reset(&gLoudness);
-                voice_reset(&gVoice);
-                gVoice.parts = M8_LOAD(&dev->status->voice) & (M8VoiceBends | M8VoiceBands);
+                gSerial = 0; gRight = false;
+                (void)valuesChange(dev, true);
+                voice_turn(&gVoice, voiceParts(dev) & (M8VoiceBends | M8VoiceBands), gRight ? &gValues : NULL, true);
                 gVoice.fade = kFade;
             }
             dev->seed++;
@@ -713,10 +746,12 @@ static OSStatus copyFrames(Device *dev, bool capture, Float32 *pcm, UInt32 frame
     }
     const uint32_t available = capture ? (uint32_t)waiting : M8_CAPACITY - (uint32_t)waiting;
     const uint32_t count = frames < available ? frames : available;
-    const unsigned voice = capture ? 0 : M8_LOAD(&dev->status->voice);
+    unsigned voice = 0;
     if (!capture) {
-        if (voice_turn(&gVoice, voice & (M8VoiceBends | M8VoiceBands))) loudness_reset(&gLoudness);
-        if (gVoice.parts) voice_run(&gVoice, pcm, count, gMuted ? 0.0f : gGain, voice & M8VoiceBends, voice & M8VoiceBands);
+        const bool other = valuesChange(dev, false);
+        voice = voiceParts(dev);
+        if (voice_turn(&gVoice, voice & (M8VoiceBends | M8VoiceBands), gRight ? &gValues : NULL, other)) loudness_reset(&gLoudness);
+        if (gVoice.parts) voice_run(&gVoice, pcm, count, gMuted ? 0.0f : gGain);
         else loudness_run(&gLoudness, pcm, count, gMuted ? 0.0f : gGain);
         voice_fade(&gVoice, pcm, count);
     }

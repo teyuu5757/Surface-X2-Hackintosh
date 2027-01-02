@@ -191,12 +191,13 @@ bool Codec::preparePair() {
     for (unsigned i = 0; i < 2; ++i) {
         const uint16_t a = path(i), boost = 0x500 + 0x40 * i;
         if (!wsa(mux(i), 0xf, i + 1) ||
-            (second && !wsa(a + 0x30, 0x3f, 0x11)) ||       // how much: alpha 4, scale 1
-            !wsa(a + 4, 6, second ? 4 : 0) || !wsa(a + 8, 9, 9) ||
+            !wsa(a + 4, 2, 0) || !wsa(a + 8, 9, 9) ||
             !wsa(a + 16, 3, 3) || !wsa(a + 0x4c, 1, 1) ||
             !wsa(a, 0x3f, 0x34) || !wsa(a + 0x14, 0xff, uint8_t(io.volume < -84 ? -84 : io.volume > 0 ? 0 : io.volume)) ||
             !wsa(boost, 0x10, 0x10) || !wsa(boost + 4, 0x7c, 0x44)) return false;
     }
+    corrects = false;
+    if (second) (void)correct(true);
     if (!io.reset204(io.context, false)) return reject(BadPower);
     wait(15000);
     if (!startBus() || !enumerate()) return false;
@@ -356,6 +357,22 @@ bool Codec::configureAmp(uint8_t d) {
     // Linux and Guoguang also write 0 to 0x38a6, the boost's own adjustment: these chips do not take it and keep 0x08 (measured).
     // Write once per reset: 2S strap, auxiliary gain 0 dB, DAC clamp.
     return writeByte(d, 0x3504, 0xdd);
+}
+
+bool Codec::correct(bool on) {
+    second = on;
+    if (!output.owned) return true;
+    const auto kept = diag;
+    bool ok = true;
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint16_t a = path(i);
+        ok &= on ? change(output, Page::WSA, a + 0x30, 0x3f, 0x11) && change(output, Page::WSA, a + 4, 4, 4)
+                 : change(output, Page::WSA, a + 4, 4, 0) && change(output, Page::WSA, a + 0x30, 0x3f, 0);
+    }
+    if (!ok && on) for (unsigned i = 0; i < 2; ++i) { (void)change(output, Page::WSA, path(i) + 4, 4, 0); (void)change(output, Page::WSA, path(i) + 0x30, 0x3f, 0); }
+    diag = kept;            // not taking it is no fault of the sound
+    corrects = ok && on;
+    return ok;
 }
 
 bool Codec::peek(unsigned side, uint16_t at, uint8_t &value) {

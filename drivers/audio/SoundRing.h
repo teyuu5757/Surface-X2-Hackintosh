@@ -10,6 +10,7 @@ struct SoundRing {
     M8AudioStatus *status = nullptr;
     const M8AudioClient *client = nullptr;
     int16_t *samples = nullptr;
+    M8VoiceValues *values = nullptr;            // for the plug-in, behind STATUS in the same page
     // The beat: its time and its length, evened out, since what comes back is only looked for every millisecond.
     uint64_t at = 0, length = 0, beats = 0;     // in the clock's ticks, LENGTH 256 times
     uint64_t before = 0;                        // the periods that were done when it began: the speakers run a while before anybody is heard
@@ -29,7 +30,22 @@ struct SoundRing {
         status->beatTime = now;
         M8_STORE(&status->running, 1u);
     }
-    void voice(uint32_t parts) { if (status->voice != parts) M8_STORE(&status->voice, parts); }
+    // What of the speakers' sound works, and with which values, should they be others than it has.
+    void voice(uint32_t parts, const M8VoiceValues &now)
+    {
+        if (values && values->serial != now.serial) {
+            const uint32_t turn = values->turn | 1;
+            __atomic_store_n(&values->turn, turn, __ATOMIC_RELAXED);
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            for (unsigned i = 0; i < 2; ++i) { values->way[i] = now.way[i]; values->trim100[i] = now.trim100[i]; }
+            for (unsigned i = 0; i < 3; ++i) values->ceiling1000[i] = now.ceiling1000[i];
+            values->sections = now.sections;
+            for (unsigned i = 0; i < M8VoiceSections; ++i) values->section[i] = now.section[i];
+            __atomic_store_n(&values->serial, now.serial, __ATOMIC_RELAXED);
+            M8_STORE(&values->turn, turn + 1);
+        }
+        if (status->voice != parts) M8_STORE(&status->voice, parts);
+    }
     void end(int why) { if (status) { status->fault = why; M8_STORE(&status->running, 0u); } }
     bool pull(int16_t *to)
     {

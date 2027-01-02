@@ -6,8 +6,12 @@
  * With one limiter for everything a drum turns the voices down with it, and louder music sits in it all the time. Here each of three bands is turned down by itself, 5 ms before it is too much, and only
  * what is still too much in the sum goes to one that turns down all. The bands add up to what came in: the crossovers change the phase, never the level.
  *
- * Which parts work is said by the driver (debug.surface_voice, VoiceBits in AudioAbi.h), also while something plays. With none of them nothing in here runs, and it sounds as before.
- * THE EQUALISER IS EMPTY and the bands' ceilings are a beginning: both wait for the measurement of the speakers. The high-pass is that of Loudness.h, which protects them.
+ * Which parts work, and with which values, is said by the driver (debug.surface_voice and debug.surface_voice_values, ../SoundVoice.h), also while something plays. Without any, nothing in here runs and
+ * it sounds as before. The values are worked out from a measurement of the speakers (userspace/soundcheck) and looked at as a whole (voice_refuse): one that is not right and none is taken.
+ *
+ * WHAT KEEPS THE SPEAKERS WHOLE. Nothing tells us how far their cones move. So: the high-pass of Loudness.h at 120 Hz stays in front of everything; the values may lift nothing below 150 Hz and nothing
+ * anywhere by more than 6 dB; as soon as they work the bands do, and the low one may have half of full scale at the most, where until now it could have 0.944 of it; and behind the sum is the same
+ * last limiter with the same ceiling. tests/audio/test_voice.c holds the low tones against the old way.
  *
  * For the sound service's real-time thread: no memory, no lock, no call. Both sides are worked on at once. */
 #pragma once
@@ -15,6 +19,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include "../AudioAbi.h"
 #include "Loudness.h"
 
 typedef double Pair __attribute__((vector_size(16)));           /* left, right */
@@ -79,36 +84,70 @@ static inline Pair guard_run(Guard *g, uint32_t at, Pair in, double ceiling)
     return out;
 }
 
-/* The equaliser of these speakers. EMPTY until they have been measured. Sides: 1 left, 2 right, 3 both. */
-typedef struct { uint8_t sides, kind; float hz, q, db; } VoiceBend;
-enum { kBends = 12, kBands = 3 };
-static const VoiceBend voiceBends[kBends] = {{0}};
-/* Where the bands meet, what each may have of full scale, and how fast it comes back (a part of the way for each frame: 0.3, 0.15 and 0.08 s). */
+enum { kBands = 3 };
+/* Where the bands meet, what each may have of full scale without values, and how fast it comes back (a part of the way for each frame: 0.3, 0.15 and 0.08 s). */
 static const double voiceCross[kBands - 1] = {400, 2500};
-static const double voiceCeiling[kBands] = {0.5, 0.63, 0.5};
+static const double voiceCeiling[kBands] = {0.5, 0.8, 0.7};
 static const float voiceBack[kBands] = {0.00007f, 0.00014f, 0.00026f};
 
 typedef struct {
-    Section high, bend[kBends], low1[2], high1[2], all2, low2[2], high2[2];
+    Section high, bend[M8VoiceSections], low1[2], high1[2], all2, low2[2], high2[2];
     unsigned bends;
     Guard band[kBands], all;
-    double volume;
+    Pair side;                          /* polarity and trim */
+    double volume, ceiling[kBands];
     uint32_t at, noise;
     unsigned parts;                     /* that work now */
     uint32_t fade;                      /* frames since they have changed */
 } Voice;
 enum { kFade = 480 };
 
-static inline void voice_reset(Voice *v)
+static inline void voice_section(Section *s, const M8VoiceSection *of)
+{
+    static const enum SectionKind kinds[5] = {SectionPeak, SectionLowShelf, SectionPeak, SectionHighShelf, SectionHigh};
+    memset(s, 0, sizeof(*s));
+    s->b0 = (Pair){1, 1};               /* the other side goes through */
+    section_set(s, (unsigned)of->sides, kinds[of->kind], of->hz10 / 10.0, of->q1000 / 1000.0, of->db100 / 100.0);
+}
+/* 0, or why these values are not taken: 1 a number out of its limits, 2 more than 6 dB somewhere, 3 a lift below 150 Hz. */
+enum { VoiceFine, VoiceNumber, VoiceLift, VoiceLow };
+static inline unsigned voice_refuse(const M8VoiceValues *of)
+{
+    const int32_t *c = of->ceiling1000;
+    for (unsigned i = 0; i < 2; ++i) if ((of->way[i] != 1 && of->way[i] != -1) || of->trim100[i] < -600 || of->trim100[i] > 0) return VoiceNumber;
+    if (c[0] < 100 || c[0] > 500 || c[1] < 200 || c[1] > 944 || c[2] < 200 || c[2] > 944 || of->sections < 0 || of->sections > M8VoiceSections) return VoiceNumber;
+    Section s[M8VoiceSections];
+    for (int32_t i = 0; i < of->sections; ++i) {
+        const M8VoiceSection *x = &of->section[i];
+        if (x->sides < 1 || x->sides > 3 || x->kind < M8VoiceLowShelf || x->kind > M8VoiceHighPass || x->hz10 < 1000 || x->hz10 > 160000 || x->q1000 < 300 || x->q1000 > 4000 || x->db100 < -1200 ||
+            x->db100 > 600 || (x->kind == M8VoiceHighPass && x->db100) || (x->db100 > 0 && (x->q1000 > 2000 || x->hz10 < 1500))) return VoiceNumber;
+        voice_section(&s[i], x);
+    }
+    /* What they do together, 24 times in each octave from 20 Hz to 20 kHz. */
+    for (unsigned k = 0; k < 240; ++k) {
+        const double hz = 20 * pow(2, k / 24.0), c1 = cos(2 * 3.14159265358979 * hz / 48000), c2 = 2 * c1 * c1 - 1;
+        Pair power = {1, 1};
+        for (int32_t i = 0; i < of->sections; ++i) {
+            const Section *x = &s[i];
+            power *= (x->b0 * x->b0 + x->b1 * x->b1 + x->b2 * x->b2 + 2 * c1 * (x->b0 * x->b1 + x->b1 * x->b2) + 2 * c2 * x->b0 * x->b2) /
+                     (1 + x->a1 * x->a1 + x->a2 * x->a2 + 2 * c1 * (x->a1 + x->a1 * x->a2) + 2 * c2 * x->a2);
+        }
+        const double most = power[0] > power[1] ? power[0] : power[1];
+        if (!(most < 4.0272)) return VoiceLift;                 /* 6.05 dB */
+        if (hz < 150 && !(most < 1.0233)) return VoiceLow;      /* 0.1 dB */
+    }
+    return VoiceFine;
+}
+/* OF: values that are fine, or none. */
+static inline void voice_reset(Voice *v, const M8VoiceValues *of)
 {
     memset(v, 0, sizeof(*v));
     v->noise = 0x9e3779b9u;
+    v->side = (Pair){1, 1};
+    for (unsigned i = 0; i < kBands; ++i) v->ceiling[i] = of ? of->ceiling1000[i] / 1000.0 : voiceCeiling[i];
     section_set(&v->high, 3, SectionHigh, 120, 0.70710678, 0);                  /* as in Loudness.h */
-    for (unsigned i = 0; i < kBends; ++i) if (voiceBends[i].sides) {
-        Section *s = &v->bend[v->bends++];
-        s->b0 = (Pair){1, 1};
-        section_set(s, voiceBends[i].sides, (enum SectionKind)voiceBends[i].kind, voiceBends[i].hz, voiceBends[i].q, voiceBends[i].db);
-    }
+    for (unsigned i = 0; of && i < 2; ++i) v->side[i] = of->way[i] * pow(10, of->trim100[i] / 2000.0);
+    for (int32_t i = 0; of && i < of->sections; ++i) voice_section(&v->bend[v->bends++], &of->section[i]);
     for (unsigned i = 0; i < 2; ++i) {
         section_set(&v->low1[i], 3, SectionLow, voiceCross[0], 0.70710678, 0); section_set(&v->high1[i], 3, SectionHigh, voiceCross[0], 0.70710678, 0);
         section_set(&v->low2[i], 3, SectionLow, voiceCross[1], 0.70710678, 0); section_set(&v->high2[i], 3, SectionHigh, voiceCross[1], 0.70710678, 0);
@@ -117,20 +156,21 @@ static inline void voice_reset(Voice *v)
     for (unsigned i = 0; i < kBands; ++i) guard_reset(&v->band[i], voiceBack[i]);
     guard_reset(&v->all, 0.00015f);
 }
-/* FRAMES of two sides, in place, instead of loudness_run(). What comes out was put in 2 * kAhead frames ago. */
-static inline void voice_run(Voice *v, float *pcm, uint32_t frames, float volume, bool bends, bool bands)
+/* FRAMES of two sides, in place, instead of loudness_run(), while PARTS has M8VoiceBends or M8VoiceBands. What comes out was put in 2 * kAhead frames ago. */
+static inline void voice_run(Voice *v, float *pcm, uint32_t frames, float volume)
 {
+    const bool bends = v->parts & M8VoiceBends;                                 /* never without the bands' own limits */
     for (uint32_t i = 0; i < frames; ++i, ++v->at) {
         Pair x = {pcm[2 * i], pcm[2 * i + 1]};
         for (unsigned s = 0; s < 2; ++s) if (!(x[s] > -8 && x[s] < 8)) x[s] = 0;
         v->volume += (volume - v->volume) * 0.004;
         x = section_run(&v->high, x + 1e-20);                                    /* never so small that the processor becomes slow */
         for (unsigned k = 0; bends && k < v->bends; ++k) x = section_run(&v->bend[k], x);
+        if (bends) x *= v->side;
         x *= v->volume * LOUD_LIFT;
         const Pair low = section_run(&v->all2, section_run(&v->low1[1], section_run(&v->low1[0], x))), rest = section_run(&v->high1[1], section_run(&v->high1[0], x)),
                    mid = section_run(&v->low2[1], section_run(&v->low2[0], rest)), top = section_run(&v->high2[1], section_run(&v->high2[0], rest));
-        x = guard_run(&v->band[0], v->at, low, bands ? voiceCeiling[0] : 1e9) + guard_run(&v->band[1], v->at, mid, bands ? voiceCeiling[1] : 1e9) +
-            guard_run(&v->band[2], v->at, top, bands ? voiceCeiling[2] : 1e9);
+        x = guard_run(&v->band[0], v->at, low, v->ceiling[0]) + guard_run(&v->band[1], v->at, mid, v->ceiling[1]) + guard_run(&v->band[2], v->at, top, v->ceiling[2]);
         x = guard_run(&v->all, v->at, x, LOUD_CEILING);
         for (unsigned s = 0; s < 2; ++s) pcm[2 * i + s] = (float)(x[s] > LOUD_CEILING ? LOUD_CEILING : x[s] < -LOUD_CEILING ? -LOUD_CEILING : x[s]);
     }
@@ -146,11 +186,11 @@ static inline int16_t voice_round(Voice *v, float in)
     const float y = floorf(in * 32767 + 0.5f + ((float)(r & 0xffff) - (float)(r >> 16)) / 65536);
     return (int16_t)(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
 }
-/* A change begins with silence in the new way, and comes up within 10 ms. */
-static inline bool voice_turn(Voice *v, unsigned parts)
+/* A change begins with silence in the new way, and comes up within 10 ms. AGAIN: other values. */
+static inline bool voice_turn(Voice *v, unsigned parts, const M8VoiceValues *of, bool again)
 {
-    if (v->parts == parts) return false;
-    voice_reset(v);
+    if (v->parts == parts && !again) return false;
+    voice_reset(v, of);
     v->parts = parts;
     return true;
 }

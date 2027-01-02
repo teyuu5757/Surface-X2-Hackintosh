@@ -52,7 +52,7 @@ if [ "$1" = --remove ]; then
     launchctl enable "system/$SEED"
     for s in $RECORD; do launchctl disable "system/$s"; done
     defaults delete "$PACE" SMCMonitorCadence 2>/dev/null
-    for f in adsp_dtbs.elf front.txt qcadsp8480.mbn rear.txt sensors.pack; do rm -f "$DATA/$f"; done
+    for f in adsp_dtbs.elf front.txt qcadsp8480.mbn rear.txt sensors.pack voice.txt; do rm -f "$DATA/$f"; done
     [ -L "$LINK" ] && rm "$LINK"
     look
     echo "PASS: removed"
