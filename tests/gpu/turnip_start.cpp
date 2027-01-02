@@ -104,7 +104,7 @@ struct Model : GpuModel {
     // The gate, and the GMU behind it. NAPS: whether the power really goes.
     m7::OffGate gate;
     bool guards=false,naps=true,asleep=false;
-    unsigned holds=0,alives=0,refusals=0,sleeps=0,knocks=0,dropped=0;
+    unsigned holds=0,alives=0,refusals=0,sleeps=0,knocks=0,dropped=0,woken=0;
     std::atomic<bool> slow{false};                     // a program's thread is held up on its way to the GPU
     std::recursive_mutex one;                          // of a program's thread and the service's
     void open(bool on) {if(guards) {gate.on=on?m7::OffGate::Open:m7::OffGate::Guarded;asleep=false;if(!on)nap();}}
@@ -380,7 +380,7 @@ turnip::Setup setupOf(Model &m,turnip::Privilege privilege,const std::vector<uin
             if(!m->wired)return false;
             m->handler=handler;m->whom=context;m->through=true;
             return true;},
-        [](void *c) {++Model::self(c)->silences;Model::self(c)->through=false;},nullptr,nullptr,nullptr,nullptr};
+        [](void *c) {++Model::self(c)->silences;Model::self(c)->through=false;},nullptr,nullptr,nullptr,nullptr,nullptr};
     if(m.guards) {
         s.bus.hold=[](void *c) {Model *m=Model::self(c);++m->holds;if(m->gate.on) {m->asleep=false;m->gate.vote(true);}return true;};
         s.bus.let=[](void *c) {Model *m=Model::self(c);if(m->gate.on) {m->gate.vote(false);m->nap();}};
@@ -391,6 +391,7 @@ turnip::Setup setupOf(Model &m,turnip::Privilege privilege,const std::vector<uin
             if(m->asleep) {++m->refusals;return 0;}
             m->gate.vote(true);
             return 2;};
+        s.bus.woke=[](void *c,uint32_t us,uint32_t rested) {Model *m=Model::self(c);++m->woken;CHECK(us<1000000 && rested<1000000000);};
         s.bus.done=[](void *c) {Model *m=Model::self(c);m->gate.vote(false);m->nap();};
     }
     s.id0=m.walks?id0:id0&~(1u<<14);s.id1=id1;s.id2=id2;s.contexts=contexts;s.bank=0;s.asid=1;
@@ -1253,6 +1254,7 @@ int main(int argc,char **argv)
     if(m.guards) {
         const Wakes w=wakes();
         std::printf("off: %u times, %u holds, %u interrupts of which %u found it off, %u wakes, at most %u us\n",m.sleeps,m.holds,m.alives,m.refusals,w.count,w.most);
+        CHECK(m.woken==w.count);
         CHECK(m.holds && (!m.naps || (m.sleeps && w.count)));
         // A look at every job would keep the GPU from its rest: only one that lasts is looked at.
         if(which=="heard")CHECK(m.holds<m.alives/4);

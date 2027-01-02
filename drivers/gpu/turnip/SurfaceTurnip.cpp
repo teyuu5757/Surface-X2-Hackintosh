@@ -88,7 +88,8 @@ struct Turnip {
     /* A program's job after a rest (handed): when the last one came, whether the service thread has not taken note yet, how often. */
     struct {uint64_t last=0;uint32_t count=0;} lift;
     /* Writes that the GMU has dropped because the GPU was off (fenceStatus): since when this one is given again, and what has come of them. */
-    struct {uint64_t from=0;turnip::Wakes all{};} wake;
+    struct {uint64_t from=0;uint32_t rested=0;turnip::Wakes all{};} wake;
+    uint64_t ended=0;                                   /* when a job's end was noticed the last time */
     /* Who holds the GPU, and its sleep for a dark display (../GpuTrial.h, napLook). */
     Doze<DozeIo> nap;
     turnip::Hang hang=turnip::NoHang;
@@ -282,11 +283,17 @@ int fenceStatus(void *,int clear,uint32_t *status)
     *status=rd(A8XX_GMUAO_AHB_FENCE_STATUS);
     /* Under the rings' lock, as every write of a pointer. */
     auto &w=g->wake;
-    if(*status) {if(!w.from)w.from=GpuNow()|1;}
+    if(*status) {
+        if(!w.from) {
+            const uint64_t ended=__atomic_load_n(&g->ended,__ATOMIC_RELAXED);
+            w.from=GpuNow()|1;w.rested=ended && w.from>ended?uint32_t(GpuAbsToNs(w.from-ended)/1000):0;
+        }
+    }
     else if(w.from) {
         const uint32_t us=uint32_t(GpuAbsToNs(GpuNow()-w.from)/1000);
         w.from=0;
         ++w.all.count;w.all.sum+=us;if(w.all.most<us)w.all.most=us;
+        if(g->setup.bus.woke)g->setup.bus.woke(g->setup.bus.cookie,us,w.rested);
     }
     if(clear && *status)wr(A8XX_GMUAO_AHB_FENCE_STATUS_CLR,A830_AHB_FENCE_STATUS_CLR_VALUE);
     return 0;
@@ -360,6 +367,7 @@ uint32_t numbers()
 void noticed()
 {
     auto &l=g->line;
+    __atomic_store_n(&g->ended,GpuNow(),__ATOMIC_RELAXED);
     __atomic_store_n(&l.known,numbers(),__ATOMIC_SEQ_CST);
     const uint64_t told=__atomic_exchange_n(&l.seen,uint64_t(0),__ATOMIC_ACQ_REL);
     if(!told)return;

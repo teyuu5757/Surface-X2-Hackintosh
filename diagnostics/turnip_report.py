@@ -32,7 +32,7 @@ OFF_STATES = ("as ever, it stays on", "on trial, after %(us)d us", "in use, afte
 OFF_WAITS = ("the clock", "a clock that could not be set", "the trial of the clock", "the trial of the rings", "the trial of the interrupt (four minutes on the first start of a version)", "a pause")
 OFF_KINDS = ("a vote of the thread", "of the interrupt", "the fence", "a change of rings", "not of the part that goes off")
 OFF_WHY = ("", "for there is no word on the disk", "for the machine ended the last time that it was on", "for its firmware refuses", "for its firmware did not answer", "for registers were not as before",
-           "for the GPU had to be started anew", "for somebody came to a register without a vote")
+           "for the GPU had to be started anew", "for somebody came to a register without a vote", "for there was no pause in a minute in which the registers could be compared")
 NEED_KINDS = (("full", "at the highest clock"), ("low", "at a lower one"), ("fullshared", "at the highest clock beside programs"), ("lowshared", "at a lower one beside programs"))
 EASE_ROWS = (310, 410, 572, 760, 820, 915, 1070, 1185, 1350)
 CLOCKS = (310, 410, 572, 760, 820, 915, 1070, 1185, 1350)      # MHz, GpuProtocol.h, Votes::points
@@ -95,9 +95,11 @@ def journal(data):
             found["ease"].append({key: numbers(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
         elif rest.startswith("need "):        # since 27.3-1.1.10: the clock by need, with the pictures behind it
             found["ease"].append({key: numbers(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
+        elif match := re.match(r"off unlike number=(\d+) state=(\d+):(.*)", rest):       # since 27.3-1.1.15: every register that was not as before the GPU went off
+            found["off"].append(dict(unlike_number=int(match[1]), state=int(match[2]), registers=[tuple(int(word, 16) for word in row) for row in re.findall(r"(\d+):([0-9a-f]+) ([0-9a-f]+)>([0-9a-f]+)", match[3])]))
         elif rest.startswith("off "):         # since 27.3-1.1.10: a GPU that switches itself off (GpuOff.h)
             row = dict(part.split("=", 1) for part in rest[4:].split())
-            found["off"].append({key: value if key == "note" else numbers(value) if key == "passed" else [int(word, 16) for word in value.split(",")] if key == "which" else int(value, 16 if key in ("refusedat", "unlikeat", "was", "is", "napwhy", "waits") else 10)
+            found["off"].append({key: value if key == "note" else numbers(value) if key in ("passed", "wakein") else [int(word, 16) for word in value.split(",")] if key == "which" else int(value, 16 if key in ("refusedat", "unlikeat", "was", "is", "napwhy", "waits") else 10)
                                  for key, value in row.items()})
         elif rest.startswith(("pictures ", "would ")) and found["ease"]:       # since 27.3-1.1.7 in lines of their own behind it
             name, _, parts = rest.partition(" ")
@@ -257,6 +259,9 @@ def main(arguments):
             would = row["would"]
             print("  beside programs it would have been: %s; %d alarms" % (", ".join("%d MHz %d ms" % (mhz, ms) for mhz, ms in zip(EASE_ROWS, would["ms"]) if ms), would["alarms"]))
     for row in found["off"]:
+        if "registers" in row:
+            print("    not as before at comparison %d: %s" % (row["unlike_number"], ", ".join("%x%s was %x, is %x" % (reg, " of pipe %d" % pipe if pipe else "", was, now) for pipe, reg, was, now in row["registers"])))
+            continue
         if "note" in row:
             print("  a GPU that may switch itself off, at %d ms: %s" % (row["at"], "not begun, " + OFF_WHY[row["why"]] if row["why"] else {
                 "?": "it begins, " + ("for a dark display" if row["us"] == 2 else "after %d us without work" % row["us"]), "+": "ended in order", "-": "given up"}.get(row["note"], row["note"])))
@@ -270,11 +275,15 @@ def main(arguments):
             print("    taken down %(naps)d times, %(napms)d ms in all; %(napdown)d us for the way down and %(napup)d us for the way up, at the most" % row)
             if row.get("napwhy"):
                 print("    it went wrong there: %x" % row["napwhy"])
+        if "restms" in row and row["wakes"]:
+            print("    between the jobs it was off for %d ms in all (from their ends and beginnings); waits of jobs: %s; of those of 500 us and more its firmware was busy with something else %d times" % (row["restms"], ", ".join(
+                  "%d %s" % (n, "under %d us" % to if to else "of 2000 us and more") for n, to in zip(row["wakein"], (150, 200, 250, 300, 500, 1000, 2000, 0)) if n), row["talked"]))
         if row.get("waits"):
             print("    what was asked for waits for " + ", ".join(what for bit, what in enumerate(OFF_WAITS) if row["waits"] >> bit & 1))
         if sum(row.get("passed", [])):
-            print("    registers, by what let them through: " + ", ".join("%s %d" % pair for pair in zip(OFF_KINDS, row["passed"])) + (
-                "; compared %d times, %d times not as before" % (row["compares"], row["unequal"]) if row["compares"] else ""))
+            print("    registers, by what let them through: " + ", ".join("%s %d" % pair for pair in zip(OFF_KINDS, row["passed"])))
+        if row.get("compares") or row.get("spoilt"):
+            print("    compared %d times, %d times not as before; %d times a job came into it" % (row["compares"], row["unequal"], row.get("spoilt", 0)))
         if row["refused"]:
             print("    %d ACCESSES WITHOUT A VOTE, the last a %s of %x" % (row["refused"], "write" if row["refusedat"] >> 31 else "read", row["refusedat"] & 0x7fffffff))
         if row["unlike"]:
