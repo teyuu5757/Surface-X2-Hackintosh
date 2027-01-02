@@ -656,10 +656,10 @@ uint64_t gMsiRouter = 0;
 #ifdef SURFACE_2076
 int gLineWish = 1, gLineOpen = 0;
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_line, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &gLineWish, 0, sysctl_handle_int, "I", "Surface: whether the Wi-Fi card may interrupt");
-// 27.3-0.9.31: whether the radio sleeps between packets. 1: once a connection has stood for half a minute, as after every start since 27.3-1.1.20; 0 never; -1 as macOS wants it, which is on the
-// battery only; 2 with a dark display only (RadioRest.h, debug.surface_wifi_dark), as from 27.3-1.1.9 to 27.3-1.1.19. For root, and it counts at once.
+// 27.3-0.9.31: whether the radio sleeps between packets. -1: as macOS wants it, which is on the battery only; 0 never; 1 always; 2 whenever nothing much is sent, as after every start since
+// 27.3-1.1.20; 3 the same, but with a dark display only, as from 27.3-1.1.9 to 27.3-1.1.19. For root. -1 to 1 go before debug.surface_wifi_dark.
 // Up to 27.3-1.1.5 the firmware was never told (surface_mhi.py, SLEEP; measured: nothing saved, and nothing came later).
-static int gRestWish = 1, gRestLevel;
+static int gRestWish = 2, gRestLevel;
 static unsigned gRestJoined;            // the station is connected
 static unsigned gRestSent, gRestFailed, gRestNow;
 // 27.3-1.1.8: whether it sleeps while the display is dark and nothing much is sent (RadioRest.h).
@@ -671,7 +671,7 @@ static int restSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     int now = __atomic_load_n(&gRestWish, __ATOMIC_RELAXED), to = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
     if (err || !req->newptr) return err;
     if ((err = SYSCTL_IN(req, &to, sizeof(to)))) return err;
-    if (to < -1 || to > 2) return EINVAL;
+    if (to < -1 || to > 3) return EINVAL;
     __atomic_store_n(&gRestWish, to, __ATOMIC_RELAXED);
     wifiWake();
     return 0;
@@ -1011,10 +1011,11 @@ extern "C" int surface_wifi_wants_rest(void)
     const int wish = __atomic_load_n(&gRestWish, __ATOMIC_RELAXED);
     const bool hand = wish < 2, stands = gDarkRest.stands(__atomic_load_n(&gRestJoined, __ATOMIC_RELAXED), surface6::uptimeMs());
     const unsigned lights = gDarkRest.lights, litAt = gShared ? Shared::read(gShared->litAt) : 0;
-    const bool rests = gDarkRest.look(!hand && gShared && __atomic_load_n(&gDarkWish, __ATOMIC_RELAXED) == 1, gShared && Shared::read(gShared->dark), litAt, x1e_wifi_packets(), surface6::uptimeMs());
+    const bool rests = gDarkRest.look(!hand && stands && gShared && __atomic_load_n(&gDarkWish, __ATOMIC_RELAXED) == 1, gShared && Shared::read(gShared->dark), litAt, x1e_wifi_packets(),
+                                      surface6::uptimeMs(), wish == 2);
     if (gDarkRest.lights != lights) gLitFrom = litAt;
     if (!hand) return rests;
-    return wish < 0 ? __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED) != 0 : wish == 1 && stands;
+    return (wish < 0 ? __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED) : wish) != 0;
 }
 // From the firmware's side (MhiPort.h, surface_wifi_air, step 5).
 void x1e_wifi_slept(unsigned n)
