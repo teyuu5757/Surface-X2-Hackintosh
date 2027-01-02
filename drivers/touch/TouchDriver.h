@@ -113,7 +113,7 @@ struct TouchStats {
     bool active;
 };
 
-inline unsigned restWanted = 0;         // debug.surface_touch_rest
+inline unsigned restWanted = 2, restKnown = 0;         // debug.surface_touch_rest; a TouchTrust
 struct TouchDriver {
     // For TouchRest.h. What is said here goes by the encoders of i2c-hid.h, between two of its steps.
     struct Panel {
@@ -183,6 +183,7 @@ struct TouchDriver {
     uint64_t told = 0;                      // the time of the last touch that the system has heard of
     Panel panel{*this};
     TouchRest<Panel> rest{panel};
+    void (*learnt)() = nullptr;
     unsigned restSeen = 0, wholes = 0;      // WHOLES: complete looks at the fingers, also at none
     SurfaceTouchScreen *screen = nullptr;
     IONotifier *above = nullptr;
@@ -500,7 +501,12 @@ struct TouchDriver {
     {
         if (!screen) return 0;
         auto *s = platform.shared();
-        const unsigned ms = rest.turn(s && __atomic_load_n(&restWanted, __ATOMIC_RELAXED), s && Shared::read(s->dark));
+        const unsigned ms = rest.turn(s && TouchTrust::wants(__atomic_load_n(&restWanted, __ATOMIC_RELAXED), __atomic_load_n(&restKnown, __ATOMIC_RELAXED)), s && Shared::read(s->dark));
+        // Written by a thread of its own, for a write to the disk needs more stack than is left here.
+        if (const unsigned was = __atomic_load_n(&restKnown, __ATOMIC_RELAXED), is = TouchTrust::learns(was, rest.fingers, rest.failed); is != was) {
+            __atomic_store_n(&restKnown, is, __ATOMIC_RELEASE);
+            if (learnt) learnt();
+        }
         const unsigned now = rest.times << 16 ^ rest.repairs << 8 ^ rest.alerts << 4 ^ rest.state << 2 ^ unsigned(rest.failed);
         if (now != restSeen) {
             restSeen = now;

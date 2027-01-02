@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.1.8. The touch panel's controller rests while the display is dark. Off after every start: sudo sysctl debug.surface_touch_rest=1.
+// 27.3-1.1.8. The touch panel's controller rests while the display is dark. debug.surface_touch_rest: 0 never, 1 always, 2, as after every start, once it is known that no tap is lost
+// by it on this machine (TouchTrust).
 //
 // Until now it was told once, at the start, that it is on, and then looked for fingers day and night. The protocol has a word for the other state, SET_POWER with SLEEP: Microsoft's "HID over
 // I2C Protocol Specification" 1.0, 7.2.8 and 8. By it the controller takes as little as it can, goes back to ON at once when it is told so, and needs no reset for that. Its supply
@@ -23,6 +24,24 @@
 #include <stdint.h>
 
 namespace surface6 {
+// 27.3-1.1.10. Nothing but a finger can show whether a controller in SLEEP asks for its host. So that is kept from one start to the next, in /private/var/log/surface-touchrest.txt: RINGS, two
+// times a finger on the dark display was heard of out of the rest, which takes somebody who has set the switch to 1 and taps; FAILS, a rest went wrong since. Without either it does not rest.
+struct TouchTrust {
+    enum : unsigned { Unknown, Rings, Fails };
+    static constexpr const char *file = "surface-touchrest.txt", *words[] = {"unknown", "rings", "fails"};
+    static constexpr unsigned enough = 2;
+    static unsigned of(const char *word)
+    {
+        for (unsigned k = Rings; k <= Fails; ++k) {
+            unsigned i = 0;
+            while (words[k][i] && words[k][i] == word[i]) ++i;
+            if (!words[k][i] && (!word[i] || word[i] == ' ')) return k;
+        }
+        return Unknown;
+    }
+    static constexpr bool wants(unsigned set, unsigned known) { return set == 1 || (set == 2 && known == Rings); }
+    static constexpr unsigned learns(unsigned known, unsigned fingers, bool failed) { return failed ? unsigned(Fails) : fingers >= enough ? unsigned(Rings) : known; }
+};
 template<class IO> struct TouchRest {
     enum State : unsigned { Awake, Rests, Repairs };
     // REFUSED: it did not take the word for SLEEP. SILENT: it did not come back by the word alone. RESTLESS: it asks again and again and has nothing.
@@ -30,6 +49,7 @@ template<class IO> struct TouchRest {
     static constexpr unsigned before = 2000, look = 50, asks = 3, tries = 5, settle = 60, longer = 80, patience = 3000, pace = 200, slow = 10000, hears = 300, drains = 2000, most = 5;     // milliseconds, and how often
     IO &io;
     unsigned state = Awake, why = 0, times = 0, alerts = 0, taps = 0, slowest = 0, took = 0, repairs = 0, seconds = 0;
+    unsigned fingers = 0;           // it asked out of its rest, and a finger was there
     bool failed = false;
     explicit TouchRest(IO &i) : io(i) {}
 
@@ -56,7 +76,7 @@ template<class IO> struct TouchRest {
             alerted = false;
             // A finger that was gone before it was awake again: what it said of it was the end alone.
             if (io.reports() == had) { if (++barren >= most) { failed = true; why = Restless; } }
-            else { barren = 0; if (io.lifts() == lifted && io.idle()) { ++taps; io.tap(); } }
+            else { barren = 0; ++fingers; if (io.lifts() == lifted && io.idle()) { ++taps; io.tap(); } }
         }
         if (!wanted && times && !fresh) { fresh = true; rung = 0; repair(); return 0; }        // switched off: as after the start
         if (!wanted || !dark || failed || alerted || !io.idle()) { since = now; return 0; }
