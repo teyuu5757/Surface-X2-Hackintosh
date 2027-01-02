@@ -3,6 +3,8 @@
 """A machine that is not restarted for weeks: uptimeMs() begins again after 49.7 days, so it is good for differences and for nothing else (platform/Timeline.h)."""
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +30,29 @@ class Clocks(unittest.TestCase):
                         if re.search(pattern, line) and not any(str(file.relative_to(ROOT)) == f and word in line for f, word in EARLY):
                             found.append(f"{file.relative_to(ROOT)}: {line.strip()[:110]}")
         self.assertEqual(found, [])
+
+    def test_one_instruction_to_a_line(self):
+        """A semicolon begins a comment for Apple's assembler, and the kernel's drivers are made with it: of "isb; mrs %0, cntpct_el0" only the isb was left, and the battery was never looked at in a sleep
+        (27.3-1.1.22, found on the machine). So none stands in an instruction's text, and both clocks are compiled here and have to read the counter."""
+        found = []
+        for folder in ("drivers", "platform", "diagnostics"):
+            for file in (ROOT / folder).rglob("*"):
+                if file.suffix not in (".h", ".cpp", ".inc", ".c", ".m", ".mm"):
+                    continue
+                text = file.read_text(errors="replace")
+                for at in re.finditer(r"\b(?:__asm__|asm)\b(?:\s+(?:volatile|__volatile__))?\s*\(", text):
+                    words = re.match(r"\s*(?:R\"\((.*?)\)\"|((?:\s*\"(?:[^\"\\]|\\.)*\")+))", text[at.end():], re.S)
+                    if words and ";" in re.sub(r"//.*", "", words[1] or words[2]):
+                        found.append(f"{file.relative_to(ROOT)}: {words[0].strip()[:90]}")
+        self.assertEqual(found, [])
+        for name in ("drivers/buttons/SurfaceButtons.cpp", "platform/sam/SurfaceSAM.cpp"):
+            line, = [one for one in (ROOT / name).read_text().splitlines() if "uint64_t counter()" in one]
+            with tempfile.TemporaryDirectory() as folder:
+                made = Path(folder) / "clock.o"
+                subprocess.run(["clang++", "-O2", "-target", "arm64-apple-macos14", "-xc++", "-c", "-", "-o", made], check=True, text=True,
+                               input="#include <stdint.h>\n" + line.replace("static ", "") + "\n")
+                words = {int.from_bytes(made.read_bytes()[i:i + 4], "little") & 0xffffffe0 for i in range(0, made.stat().st_size - 3, 4)}
+            self.assertIn(0xd53be020, words, name)          # mrs x, cntpct_el0
 
     def test_sixty_days(self):
         """What was wrong in the NPU's driver: a report every ten minutes, looked for with the two clocks."""
