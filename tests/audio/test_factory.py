@@ -243,6 +243,19 @@ class Factory(unittest.TestCase):
             self.assertIn("could not be put", install(self.windows), name)
             self.assertEqual(file.read_bytes(), second, name)
             (tools / name).unlink()
+        # Without any Windows: from a file that was kept, named or beside the script, and never from one that is not whole.
+        shutil.rmtree(self.windows)
+        saved = self.windows.parent / "a kept one"
+        saved.write_bytes(first)
+        self.assertEqual(install(saved), "PASS: in place, for the next start\n")
+        self.assertEqual((file.read_bytes(), file.stat().st_mode & 0o777), (first, 0o644))
+        (place / "factory.dat").write_bytes(second)
+        self.assertIn("in place", install())
+        self.assertEqual(file.read_bytes(), second)
+        for bad in (first[:-1], first[:-1] + bytes([first[-1] ^ 1]), b""):
+            saved.write_bytes(bad)
+            self.assertRegex(install(saved), "not whole|another length")
+            self.assertEqual(file.read_bytes(), second)
         with (place / "surface-factory-sound").open("ab") as program:
             program.write(b"more")
         self.assertIn("not whole", install(self.windows))

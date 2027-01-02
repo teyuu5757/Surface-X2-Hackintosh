@@ -5,11 +5,15 @@
 # at the next start. The driver that runs now is not asked, and nothing that plays changes.
 #
 #   install.sh [WINDOWS]     PASS, or why not; then everything is as it was. WINDOWS: a "Windows" folder, if it is not on one of the mounted disks
+#   install.sh VALUES        the same without any Windows, from a file that was kept: /private/var/db/surface-2076/factory.dat of this model. A factory.dat beside this script is taken by itself
 #   install.sh --remove      takes the values away again
 #
 # Nothing of the values is shown. surface-factory-sound (FactoryReader.m) lies beside it; build.py makes both. What it reads in Windows is said there.
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
+kept=
+if [ -f "$1" ]; then kept=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); fi
 cd "$(dirname "$0")" || exit 1
+if [ $# = 0 ] && [ -f factory.dat ]; then kept=$PWD/factory.dat; fi
 folder=/private/var/db/surface-2076
 file=$folder/factory.dat
 stop() { echo "STOP: $*"; exit 1; }
@@ -26,7 +30,11 @@ fi
 new=$(mktemp -d) || stop "no room for a file"
 trap 'rm -f "$new/values"; rmdir "$new"' EXIT
 trap 'exit 1' INT TERM HUP
-why=$(./surface-factory-sound read "$new/values" ${1:+"$1"} 2>&1 >/dev/null) || stop "${why#STOP: }"
+if [ -n "$kept" ]; then
+    cat "$kept" > "$new/values" 2>/dev/null || stop "the kept values cannot be read"
+else
+    why=$(./surface-factory-sound read "$new/values" ${1:+"$1"} 2>&1 >/dev/null) || stop "${why#STOP: }"
+fi
 # The same check as the sound plug-in's (factory_check).
 why=$(./surface-factory-sound show "$new/values" 2>&1 >/dev/null) || stop "${why#STOP: }"
 if there && cmp -s "$new/values" $file; then echo "PASS: they are there already"; exit 0; fi

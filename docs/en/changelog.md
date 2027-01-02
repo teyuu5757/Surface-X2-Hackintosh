@@ -16,7 +16,8 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
   - `drivers/audio/factory` reads the values on the machine itself, in its own Windows. They stay on the machine and are not in this repository. Without them, or with some that are not right, it is the original sound.
   - Every start begins with the original sound; the control center (0.5.0) remembers the choice and sets it again after the login. The switch is `debug.surface_sound_factory`.
   - The protection is as it was [tests on the host]: the cut below 120 Hz, 12 dB more at the most, nothing below 300 Hz louder than with the original sound, the ceiling of -0.5 dB. The loudness that the maker adds on top is left out, for we cannot see the heat and the travel of the speakers.
-  - By calculation it is 3 to 5.5 dB quieter than the original, with less bass [model]. Nobody has listened to it yet.
+  - By calculation it is 3 to 5.5 dB quieter than the original, with less bass [model]. The user has listened to it on the Surface and likes it.
+  - Once the values have been read, Windows is no longer needed: keep `factory.dat`, and `install.sh` puts it back later.
   - The unit of the values and the meaning of the compressor's entries are inferred.
 - **Our own correction of the speakers goes no further**: side by side the original sounded better and the corrected one dull. The code is still there and stays off.
 - **Wi-Fi** [tests on the host]:
