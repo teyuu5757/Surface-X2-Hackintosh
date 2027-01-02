@@ -518,6 +518,9 @@ struct Machine {
     static inline const QcomGlinkClient nobody{[](void *, QcomGlinkChannel *, int) {}, [](void *, QcomGlinkChannel *, const uint8_t *, uint32_t) {}};
     struct Reply { uint8_t data[16]; uint64_t at; };
     std::vector<Reply> answers;
-    void answer(uint64_t mark, int32_t result, uint64_t after = 0) { Reply r{}; memcpy(r.data, &mark, 8); memcpy(r.data + 8, &result, 4); r.at = now + after; answers.push_back(r); released(mark); }
+    // ONLYLATER: not before RELEASE. An answer that is to come too late must not hang on a time: this clock goes on with every thread, and on a busy Mac 30 ms of it were over before the one that waited looked.
+    static constexpr uint32_t OnlyLater = ~0u;
+    void answer(uint64_t mark, int32_t result, uint64_t after = 0) { Reply r{}; memcpy(r.data, &mark, 8); memcpy(r.data + 8, &result, 4); r.at = after == OnlyLater ? ~0ull : now + after; answers.push_back(r); released(mark); }
+    void release() { Lock l(core); for (auto &r : answers) if (r.at == ~0ull) r.at = now; }
 #include "Programs.h"
 };
