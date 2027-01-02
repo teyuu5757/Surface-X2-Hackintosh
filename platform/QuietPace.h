@@ -22,16 +22,4 @@ struct QuietPace {
         return since < soon ? busy : since < longer ? calm : quiet;
     }
 };
-
-// A USB host without anything in its ports. Its driver has no interrupt: macOS's part puts the transfers on the second interrupter, and only the first has
-// a line to the processor. Plugged in, even if only just or no longer, it is looked at each millisecond as before; empty, 50 times a second.
-// EARLY: the start is still going on, whose steps are counted in looks.
-template<class Regs> unsigned usbRest(const Regs &regs, unsigned ports, unsigned now)
-{
-    constexpr unsigned early = 30000, connected = 1, changed = 1u << 17;
-    if (now < early || !ports) return 1;
-    const unsigned at = ((regs[0] & 255) + 0x400) / 4;
-    for (unsigned i = 0; i < ports && i < 4; ++i) if (regs[at + 4 * i] & (connected | changed)) return 1;     // also a host that reads as ones
-    return 20;
-}
 } // namespace surface6

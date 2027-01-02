@@ -26,8 +26,7 @@ class Quiet(unittest.TestCase):
 
     def test_used(self):
         """Every loop that has been slowed down still takes its rest from the rule."""
-        for name, words in {"drivers/usb/SurfaceHost.cpp": "IOSleep(surface6::usbRest(regs, state.ports,",
-                            "drivers/bluetooth/BluetoothDriver.h": "quiet.rest(uptimeMs(), moved)",
+        for name, words in {"drivers/bluetooth/BluetoothDriver.h": "quiet.rest(uptimeMs(), moved)",
                             "drivers/npu/SurfaceNpu.cpp": "quiet.rest(unsigned(now), h.open && made != asked)",
                             "drivers/gpu/GpuTrial.h": "quiet.rest(now/1000,worked)"}.items():
             self.assertIn(words, (ROOT / name).read_text(), name)
