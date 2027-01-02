@@ -1,0 +1,370 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+X1EVtDecoder, x1e_vt_encoderd: every picture goes back to its program exactly once, also when the unit has failed
+
+Upstream refuses a picture with an error in the answer to "dfrm". VideoToolbox takes a note of it, tells the program that all is well, and waits for the
+picture: only "Demt" brings it back (measured with a decoder that refuses everything, macOS 27.2). So after an error of the unit, and after every other
+refusal, VTDecompressionSessionWaitForAsynchronousFrames never returned (27.3-1.1.5, measured: a program stood still for two minutes, until it was ended).
+
+Now each picture goes back with "Demt" and its error, in one place, by the film's own thread. When the unit fails, that comes first, then the film's room is
+given back, and what the program still hands in comes back in the same way until it ends the session. The answer to "dfrm" says yes, so that the error is
+told once. The same for a picture of a film that the service does not know, and a film that is opened just then waits until the unit starts anew
+(drivers/video/patches/0008).
+
+--- a/X1EVtDecoder.h
++++ b/X1EVtDecoder.h
+@@ -931,6 +931,7 @@
+         bool     submitted = false;
+         bool     emitted = false;
+         bool     acked = false;
++        int32_t  refused = 0;       /* it goes back with this error, and the unit never sees it */
+         std::vector<uint8_t> annexB;
+     };
+     std::deque<AuItem> frames;
+@@ -978,7 +979,7 @@
+     void releaseHeldAsyncRepliesLocked() {
+         uint32_t live = countLiveAsyncRepliesLocked();
+         for (auto &f : frames) {
+-            if ((f.dfl & 1u) && !f.replied && live < kAsyncReplyCap && !stopping && !faulted) {
++            if ((f.dfl & 1u) && !f.replied && !f.refused && live < kAsyncReplyCap && !stopping && !faulted) {
+                 f.replied = true;
+                 ++live;
+                 sendStatusReply(cc("dfrm"), f.dfrmReq, 0, true, 1u);
+@@ -1000,6 +1001,15 @@
+         if (ok && outUuid) memcpy(outUuid, waitReply.dstUuid, 16);
+         waitReply = WaitGuestReply{};
+         return ok;
++    }
++
++    bool sendDemt(uint64_t reqId, uint64_t token, uint32_t dfl, int32_t err, const uint8_t *dstUuid) {
++        WireBuilder w(cc("Demt"), kFlagHostReq, uuid, reqId);
++        w.s64(cc(",frm"), int64_t(token));
++        w.s32(cc(",err"), err);
++        w.u32(cc(",inf"), (dfl & 1u) | (dstUuid ? 0u : 2u));
++        if (dstUuid) w.uuid(cc(",uui"), dstUuid);
++        return bridge.sendToGuest(clientId, w.buf.data(), uint32_t(w.buf.size()));
+     }
+ 
+     void sendDemtAndWaitAck(uint64_t token, uint32_t dfl, int32_t err, bool hasImage, const uint8_t *dstUuid) {
+@@ -1012,13 +1022,7 @@
+             waitReply.type = cc("Demt");
+             waitReply.reqId = reqId;
+         }
+-        const uint32_t inf = (dfl & 1u) | ((hasImage && err == 0) ? 0u : 2u);
+-        WireBuilder w(cc("Demt"), kFlagHostReq, uuid, reqId);
+-        w.s64(cc(",frm"), int64_t(token));
+-        w.s32(cc(",err"), err);
+-        w.u32(cc(",inf"), inf);
+-        if (hasImage && err == 0 && dstUuid) w.uuid(cc(",uui"), dstUuid);
+-        if (!bridge.sendToGuest(clientId, w.buf.data(), uint32_t(w.buf.size()))) {
++        if (!sendDemt(reqId, token, dfl, err, hasImage && err == 0 ? dstUuid : nullptr)) {
+             std::lock_guard<std::mutex> lk(mu);
+             waitReply = WaitGuestReply{};
+             faulted = true;
+@@ -1027,8 +1031,57 @@
+         int32_t ackErr = 0;
+         uint32_t dummySid = 0;
+         (void)waitForGuestReply(cc("Demt"), reqId, 1500u, ackErr, dummySid, nullptr);
++    }
++
++    /* Every picture that a program hands in goes back to it exactly once, and only "Demt" brings it back. Of an error in the answer to "dfrm" VideoToolbox
++     * takes a note, tells the program that all is well, and waits for the picture without end (measured with a decoder that refuses everything, macOS 27.2).
++     * So the answer to "dfrm" always says yes, and comes after the picture if that is refused. Only the film's own thread is here. */
++    void giveBack(uint64_t token, int32_t err) {
++        uint32_t dfl = 1u;
++        {
++            std::lock_guard<std::mutex> lk(mu);
++            for (const auto &f : frames) if (f.token == token) { dfl = f.dfl; break; }
++        }
++        sendDemtAndWaitAck(token, dfl, err, false, nullptr);
++        std::lock_guard<std::mutex> lk(mu);
++        for (auto it = frames.begin(); it != frames.end(); ++it) {
++            if (it->token != token) continue;
++            if (!it->replied) sendStatusReply(cc("dfrm"), it->dfrmReq, 0, true, dfl & 1u);
++            frames.erase(it);
++            return;
++        }
++    }
++
++    /* A picture that the film does not take. Its thread gives it back; if there is none, nobody waits here for the answer. */
++    void refuseLocked(uint64_t req, uint64_t token, uint32_t dfl, int32_t err) {
++        for (const auto &f : frames) {
++            if (f.token == token) { sendStatusReply(cc("dfrm"), req, err, true, 0u); return; }     /* it is on its way back already */
++        }
++        if (started && workerRunning) {
++            AuItem item{};
++            item.token = token;
++            item.dfl = dfl;
++            item.dfrmReq = req;
++            item.refused = err;
++            frames.push_back(std::move(item));
++            cv.notify_all();
++            return;
++        }
++        (void)sendDemt(nextHostReq++, token, dfl, err, nullptr);
++        sendStatusReply(cc("dfrm"), req, 0, true, dfl & 1u);
+     }
+ 
++    /* The film's place in the unit is free again. */
++    void closeFilm() {
++        uint32_t slot = UINT32_MAX;
++        {
++            std::lock_guard<std::mutex> lk(mu);
++            slot = vpuSlot;
++            vpuSlot = UINT32_MAX;
++        }
++        if (slot != UINT32_MAX) bridge.decClose(slot);
++    }
++
+     /* A film is opened by its own thread. The driver needs some hundredths of a second for it, and the thread that hands out the messages would let all other
+      * films wait for that long, whose answers it brings. */
+     X1EVtVpuDecOpenReq openReq{};
+@@ -1081,15 +1134,25 @@
+             uint64_t submitToken = 0;
+             bool needDrainForFin = false;
+             bool haveSubmitted = false;
++            uint64_t refusedToken = 0;
++            int32_t refusedErr = 0;
+ 
+             {
+                 std::lock_guard<std::mutex> lk(mu);
+                 if (stopping || faulted) break;
++                for (const auto &f : frames) {
++                    if (f.refused) { refusedToken = f.token; refusedErr = f.refused; break; }
++                }
++            }
++            if (refusedErr) { giveBack(refusedToken, refusedErr); continue; }
++            {
++                std::lock_guard<std::mutex> lk(mu);
++                if (stopping || faulted) break;
+                 releaseHeldAsyncRepliesLocked();
+ 
+                 /* 查找尚未提交给 VPU 的最老帧 */
+                 for (auto &f : frames) {
+-                    if (!f.submitted && !f.emitted) {
++                    if (!f.submitted && !f.emitted && !f.refused) {
+                         submitSlot = vpuSlot;
+                         submitAu = f.annexB;
+                         submitToken = f.token;
+@@ -1150,7 +1213,7 @@
+                         if (f.token == ev.token) {
+                             dfl = f.dfl;
+                             matched = true;
+-                            if (!(f.dfl & 1u) && !f.replied) syncReq = f.dfrmReq;
++                            if (!f.replied) syncReq = f.dfrmReq;
+                             break;
+                         }
+                     }
+@@ -1206,7 +1269,7 @@
+                     for (auto it = frames.begin(); it != frames.end(); ++it) {
+                         if (it->token == ev.token) {
+                             if (syncReq) {
+-                                sendStatusReply(cc("dfrm"), syncReq, 0, true, 0u);
++                                sendStatusReply(cc("dfrm"), syncReq, 0, true, dfl & 1u);
+                             }
+                             it->emitted = true;
+                             it->acked = true;
+@@ -1230,43 +1293,57 @@
+                  * not two hundred times. */
+                 cv.wait_for(lk, std::chrono::milliseconds((!frames.empty() || haveSubmitted) ? 1 : 250));
+             }
+-        }
+-
+-        /* 退出前：先释放 VPU 会话，再对未完成帧发送终态 Demt(-12911, inf=3)，最后才回包 dinv */
+-        uint32_t closeSlot = UINT32_MAX;
+-        {
+-            std::lock_guard<std::mutex> lk(mu);
+-            closeSlot = vpuSlot;
+-            vpuSlot = UINT32_MAX;
+-        }
+-        if (closeSlot != UINT32_MAX) {
+-            bridge.decClose(closeSlot);
+         }
+ 
++        /* The unit has given up the film, or has failed altogether. What it still had goes back at once, before anything else is asked of it, then the film's
++         * place is free for the next one. What the program hands in from now on comes back with an error, until it ends the session: most begin a new one,
++         * and that has the unit started again. */
++        bool closed = false;
++        uint32_t returned = 0u;
+         while (true) {
+-            AuItem item;
++            uint64_t token = 0, finReq = 0;
++            int32_t err = 0;
+             {
+-                std::lock_guard<std::mutex> lk(mu);
+-                if (frames.empty()) break;
+-                item = frames.front();
+-                frames.pop_front();
++                std::unique_lock<std::mutex> lk(mu);
++                if (closed) cv.wait(lk, [this] { return stopping || finishWanted || !frames.empty(); });
++                if (stopping) break;
++                if (!frames.empty()) {
++                    token = frames.front().token;
++                    err = frames.front().refused ? frames.front().refused : kVtInvCancelled;
++                } else if (finishWanted) {
++                    finReq = finishReq;
++                    finishWanted = false;
++                    finishReq = 0;
++                }
+             }
+-            if (!(item.dfl & 1u) && !item.replied) {
+-                sendStatusReply(cc("dfrm"), item.dfrmReq, kVtInvCancelled, true, 0u);
+-            } else if ((item.dfl & 1u) && !item.replied) {
+-                sendStatusReply(cc("dfrm"), item.dfrmReq, kVtInvCancelled, true, 1u);
+-            } else {
+-                sendDemtAndWaitAck(item.token, item.dfl | 1u, kVtInvCancelled, false, nullptr);
++            if (err) { giveBack(token, err); if (!closed) ++returned; continue; }
++            if (finReq) sendStatusReply(cc("dfin"), finReq, kVtInvCancelled);
++            if (!closed) {
++                closeFilm();
++                closed = true;
++                logSessionErr("film failed cid=%u pid=%d: %u pictures given back", clientId, pid, returned);
+             }
+         }
+ 
++        /* The program ends it: first the unit's side, then what was on its way, and only then the answer to "dinv". */
++        closeFilm();
+         uint64_t finReqCopy = 0;
+         uint64_t invReqCopy = 0;
+-        {
+-            std::lock_guard<std::mutex> lk(mu);
+-            if (finishWanted) { finReqCopy = finishReq; finishWanted = false; finishReq = 0; }
+-            if (invalidatePending) { invReqCopy = invalidateReq; invalidatePending = false; invalidateReq = 0; }
+-            workerRunning = false;
++        while (true) {
++            uint64_t token = 0;
++            int32_t err = 0;
++            {
++                std::lock_guard<std::mutex> lk(mu);
++                if (frames.empty()) {       /* under the same lock: what comes after this finds no thread, and refuseLocked() gives it back */
++                    if (finishWanted) { finReqCopy = finishReq; finishWanted = false; finishReq = 0; }
++                    if (invalidatePending) { invReqCopy = invalidateReq; invalidatePending = false; invalidateReq = 0; }
++                    workerRunning = false;
++                    break;
++                }
++                token = frames.front().token;
++                err = frames.front().refused ? frames.front().refused : kVtInvCancelled;
++            }
++            giveBack(token, err);
+         }
+         if (finReqCopy) sendStatusReply(cc("dfin"), finReqCopy, kVtInvCancelled);
+         if (invReqCopy) sendStatusReply(cc("dinv"), invReqCopy, 0);
+@@ -1363,19 +1440,20 @@
+ 
+         if (h.type == cc("dfrm")) {
+             WireParam pFrm, pDfl, pSbf, pFop;
+-            int64_t token = 0;
+-            uint32_t dfl = 0;
+-            if (!findParam(msg, len, cc(",frm"), pFrm) || pFrm.size != 8 ||
+-                !findParam(msg, len, cc(",dfl"), pDfl) || pDfl.size != 4 ||
+-                !findParam(msg, len, cc(",sbf"), pSbf) || pSbf.type != cc("=sbf") ||
+-                findParam(msg, len, cc(",fop"), pFop)) {
++            if (!findParam(msg, len, cc(",frm"), pFrm) || pFrm.size != 8) {
+                 sendStatusReply(h.type, h.request, -12902, true, 0u);
+                 return;
+             }
+-            token = int64_t(be64(pFrm.value));
+-            dfl = be32(pDfl.value);
+-            if (dfl & ~15u) {
+-                sendStatusReply(h.type, h.request, -12902, true, 0u);
++            const int64_t token = int64_t(be64(pFrm.value));
++            const bool gotDfl = findParam(msg, len, cc(",dfl"), pDfl) && pDfl.size == 4;
++            const uint32_t dfl = gotDfl ? be32(pDfl.value) : 0u;
++            const auto refuse = [&](int32_t err) {
++                std::lock_guard<std::mutex> lk(mu);
++                refuseLocked(h.request, uint64_t(token), dfl, err);
++            };
++            if (!gotDfl || (dfl & ~15u) || !findParam(msg, len, cc(",sbf"), pSbf) || pSbf.type != cc("=sbf") ||
++                findParam(msg, len, cc(",fop"), pFop)) {
++                refuse(-12902);
+                 return;
+             }
+ 
+@@ -1385,7 +1463,7 @@
+             while (nextAtom(at, end, sbuf)) {
+                 if (sbuf.type == cc("sbuf")) { gotSbuf = true; break; }
+             }
+-            if (!gotSbuf) { sendStatusReply(h.type, h.request, -12902, true, 0u); return; }
++            if (!gotSbuf) { refuse(-12902); return; }
+ 
+             bool gotSdat = false, protectedSample = false, gotFdsc = false;
+             const uint8_t *sa = sbuf.body, *se = sbuf.body + sbuf.size;
+@@ -1396,7 +1474,7 @@
+                 else if (a.type == cc("fdsc")) { fdsc = a; gotFdsc = true; }
+             }
+             if (!gotSdat || protectedSample) {
+-                sendStatusReply(h.type, h.request, -12900, true, 0u);
++                refuse(-12900);
+                 return;
+             }
+ 
+@@ -1408,14 +1486,14 @@
+                                   started ? 1 : 0, stopping ? 1 : 0, faulted ? 1 : 0,
+                                   frames.size(), rejectLogCount);
+                 }
+-                sendStatusReply(h.type, h.request, -12903, true, 0u);
++                refuseLocked(h.request, uint64_t(token), dfl, -12903);
+                 return;
+             }
+             if (gotFdsc) {
+                 DecStreamConfig inc{};
+                 if (!parseSampleFdsc(fdsc.body, fdsc.size, codec, inc) || !cfg.sameParams(inc)) {
+                     logSessionErr("dfrm reject fdsc");
+-                    sendStatusReply(h.type, h.request, -12903, true, 0u);
++                    refuseLocked(h.request, uint64_t(token), dfl, -12903);
+                     return;
+                 }
+             }
+@@ -1435,7 +1513,7 @@
+             if (!normalizeAuToAnnexB(sdat.body, sdat.size, cfg, needPrefix, item.annexB) ||
+                 item.annexB.size() > decAuBytes(cfg.codedW, cfg.codedH, cfg.hfiCodec)) {
+                 logSessionErr("dfrm reject normalize len=%u nalLen=%u", sdat.size, cfg.nalLenSize);
+-                sendStatusReply(h.type, h.request, -12902, true, 0u);
++                refuseLocked(h.request, uint64_t(token), dfl, -12902);
+                 return;
+             }
+             firstAuSubmitted = true;
+--- a/x1e_vt_encoderd.mm
++++ b/x1e_vt_encoderd.mm
+@@ -638,10 +638,17 @@
+         if (!conn) return false;
+         uint64_t out[1] = {};
+         uint32_t outCnt = 1;
+-        kern_return_t kr = IOConnectCallMethod(
+-            conn, X1E_VTPV_HOST_SEL_VPU_DEC_OPEN,
+-            nullptr, 0, &req, sizeof(req),
+-            out, &outCnt, nullptr, nullptr);
++        kern_return_t kr;
++        /* Busy: the unit has failed and is started anew for this film, as soon as every other one has heard of it. One that stands still looks four times
++         * a second. */
++        for (unsigned tries = 0;; ++tries) {
++            kr = IOConnectCallMethod(
++                conn, X1E_VTPV_HOST_SEL_VPU_DEC_OPEN,
++                nullptr, 0, &req, sizeof(req),
++                out, &outCnt, nullptr, nullptr);
++            if (kr != kIOReturnBusy || tries == 30) break;
++            usleep(20000);
++        }
+         if (kr != KERN_SUCCESS || outCnt < 1) return false;
+         outSlot = uint32_t(out[0]);
+         return true;
+@@ -3322,8 +3329,18 @@
+         }
+         if (!ds) {
+             if (h.flags == kFlagRequest) {
++                WireParam frm;
++                /* The service was started anew meanwhile, say. A picture goes back to the program all the same (X1EVtDecoder.h, giveBack). */
++                const bool picture = h.type == cc("dfrm") && findParam(payload, hdr->msg_len, cc(",frm"), frm) && frm.size == 8;
++                if (picture) {
++                    WireBuilder back(cc("Demt"), kFlagHostReq, h.uuid, h.request);
++                    back.s64(cc(",frm"), int64_t(be64(frm.value)));
++                    back.s32(cc(",err"), kVtInvalidSession);
++                    back.u32(cc(",inf"), 2u);
++                    gBridge.sendToGuest(hdr->client_id, back.buf.data(), uint32_t(back.buf.size()));
++                }
+                 WireBuilder w(h.type, kFlagReply, h.uuid, h.request);
+-                w.s32(cc(",err"), kVtInvalidSession);
++                w.s32(cc(",err"), picture ? 0 : kVtInvalidSession);
+                 if (h.type == cc("dfrm")) w.u32(cc(",inf"), 0);
+                 gBridge.sendToGuest(hdr->client_id, w.buf.data(), uint32_t(w.buf.size()));
+             }

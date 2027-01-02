@@ -39,6 +39,8 @@ struct Panel {
     unsigned get(unsigned i);
     void set(unsigned i,unsigned v);
     bool live() {return true;}
+    unsigned stamp();
+    void soon(unsigned us);
     void pause();
     void carry();
     void saw(unsigned what,unsigned line);
@@ -159,8 +161,10 @@ struct World {
                 else ++data.stats.v[Stats::Completed];
                 ring.pop_front();
             }
-            if (now==lines) {lines+=refresh;++panel.at(0x390ac);}
-            if (now==edge) refreshed();
+            const bool takes=now==edge;
+            if (takes) edge=never;
+            if (now==lines) newRefresh();
+            if (takes || now==edge) refreshed();
             if (load.mouse && now==mouseAt) {
                 if (mouseX>2700) mouseX=100;
                 if (layer.motion(mouseX+=2,200,true,now)) flipTimer=now+20+lag();
@@ -169,8 +173,26 @@ struct World {
             producer();
         }
     }
+    // Refreshes that vary in length (follow.cpp): the words of PanelStill.h, and what the engine ends by its timer.
+    unsigned began=0,most=0,endTimer=never;
+    bool live=false;        // a new length counts at once, and not from the next refresh on
+    std::vector<unsigned> begins;
+    unsigned length() {return panel.at(0x39270)&1 && most ? most:refresh;}
+    void newRefresh() {
+        began=lines;
+        begins.push_back(began);
+        ++panel.at(0x390ac);
+        if (panel.at(0x15018)&(1u<<31)) most=unsigned(uint64_t(panel.at(0x3927c)/3000)*refresh/rows);
+        lines+=length();
+        edge=load.drain>0 ? now+unsigned(load.drain):lines+unsigned(load.drain);
+    }
+    // A long one is ended or made, or the next takes another length.
+    void varied() {
+        const unsigned end=began+length();
+        lines=int(end-now)>0 ? end:now+20;
+        if (load.drain<=0) edge=lines;
+    }
     void refreshed() {
-        edge+=refresh;
         unsigned &flush=panel.at(0x15018);
         if (flush&3) {
             const unsigned slot=1+(panel.at(0x4014)-engine.first)/panelBytes;
@@ -245,13 +267,22 @@ struct World {
 };
 unsigned Panel::get(unsigned i) {
     // The counter of lines, 0 at the refresh.
-    if (i==0x390b0) return (refresh-(world->lines-world->now))*rows/refresh;
+    if (i==0x390b0) return (world->began ? world->now-world->began:refresh-(world->lines-world->now))*rows/refresh;
     return at(i);
 }
 void Panel::set(unsigned i,unsigned v) {
     if (i==0x15018 && !world->load.replace) v|=at(i);
     at(i)=v;
+    if (i==0x39270) world->varied();
+    if (i==0x3927c && world->live && world->began) {
+        world->most=unsigned(uint64_t(v/3000)*refresh/rows);
+        // What a counter does that is beyond its new end already is not known: it must not happen.
+        assert(!(at(0x39270)&1) || world->now-world->began<world->most);
+        world->varied();
+    }
 }
+unsigned Panel::stamp() {world->advance(1);return world->now;}     // whoever waits for the clock sees it go on
+void Panel::soon(unsigned us) {world->endTimer=world->now+us+world->lag();}
 void Panel::saw(unsigned what,unsigned line) {world->pace.saw(what,line);}
 void Panel::pause() {world->advance(50);}
 void Panel::carry() {

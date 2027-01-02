@@ -775,6 +775,18 @@ void rest(uint32_t ms)
 }
 bool lifted() {return g && g->running && __atomic_exchange_n(&g->lift.wish,0u,__ATOMIC_ACQ_REL);}
 uint32_t lifts() {return g?__atomic_load_n(&g->lift.count,__ATOMIC_RELAXED):0;}
+void hurry()
+{
+    if(!g)return;
+    __atomic_store_n(&g->lift.wish,1u,__ATOMIC_SEQ_CST);
+    GpuWakeup(&g->lift.wish);
+}
+uint32_t alone()
+{
+    const uint64_t last=g?__atomic_load_n(&g->lift.last,__ATOMIC_ACQUIRE):0,now=GpuNow();
+    const uint64_t us=last && now>last?GpuAbsToNs(now-last)/1000:last?0:~0u;
+    return us<~0u?uint32_t(us):~0u;
+}
 
 bool round()
 {

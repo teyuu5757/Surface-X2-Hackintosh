@@ -199,6 +199,21 @@ static int stillSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     return 0;
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_still, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, stillSwitch, "I", "Surface display: 30 Hz while the picture stands");
+// debug.surface_follow: 1 the refresh follows what is shown (PanelFollow.h), 0 it does not, as after every start. Reading: 0 off, 1 on, 2 on and slower than 120 Hz now; below
+// zero: this start does without it, and why (FollowProof.h). The first 1 in a start has it proven, about 0.7 seconds in which the picture stands. Only root may write it.
+static unsigned followWanted;
+static int followNow;
+static int followSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    const int now = __atomic_load_n(&followNow, __ATOMIC_RELAXED);
+    int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted != 0 && wanted != 1) return EINVAL;
+    __atomic_store_n(&followWanted, unsigned(wanted), __ATOMIC_RELEASE);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_follow, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, followSwitch, "I", "Surface display: the refresh follows what is shown");
 // debug.surface_shift (PanelShift.h): 1 the picture stands up to three pixels beside its place, and elsewhere every three minutes, 0 at its place. Every user may write it, for the control center does; it counts
 // from the next frame on.
 static int shiftSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
@@ -263,6 +278,12 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
         IOMobileFramebufferLegacy::systemWillShutdown(how);
     }
     void rest();
+    // PanelFollow.h. ENDTIMER: a long refresh is to be ended then.
+    IOTimerEventSource *endTimer = nullptr;
+    unsigned followTicks = 0, followOdd = 0;
+    static void endLong(OSObject *, IOTimerEventSource *);
+    unsigned proveFollow();
+    bool follow(bool usable, unsigned nowMs);
 #endif
     bool isFar() const
     {
@@ -730,6 +751,7 @@ void SurfaceDisplay::free()
 #endif
 #ifdef SURFACE_M7
     OSSafeReleaseNULL(flipTimer);
+    OSSafeReleaseNULL(endTimer);
     engine.close();
     __atomic_store_n(&transfers.layer,static_cast<m7::CursorLayer *>(nullptr),__ATOMIC_RELEASE);
     if (scan.layer) IOFree(scan.layer,sizeof(m7::CursorLayer));
@@ -772,6 +794,14 @@ bool SurfaceDisplay::start_hardware()
     if (!flipTimer && !isFar()) __atomic_store_n(&flipTimer, IOTimerEventSource::timerEventSource(this, turn), __ATOMIC_RELEASE);
     if (flipTimer && getWorkLoop()->addEventSource(flipTimer) != kIOReturnSuccess)
         IOLog("Surface display: flips wait for the refresh\n");
+    if (!endTimer && !isFar() && transfers.trace.data && (endTimer = IOTimerEventSource::timerEventSource(this, endLong))) {
+        transfers.trace.data->pointer.who2 = this;
+        transfers.trace.data->pointer.soon = [](void *p, unsigned us) {
+            auto *self = static_cast<SurfaceDisplay *>(p);
+            if (self->endTimer) self->endTimer->setTimeoutUS(us ? us : 1);
+        };
+    }
+    if (endTimer && getWorkLoop()->addEventSource(endTimer) != kIOReturnSuccess) OSSafeReleaseNULL(endTimer);
 #endif
     at<uint8_t>(this, kHardwareStarted) = 1;
     PMinit();
@@ -787,6 +817,7 @@ bool SurfaceDisplay::start_hardware()
     timer->enable();
 #ifdef SURFACE_M7
     if (flipTimer) flipTimer->enable();
+    if (endTimer) endTimer->enable();
 #endif
     timer->setTimeoutUS(1000000 / hz);
 #ifdef SURFACE_M7
@@ -801,7 +832,8 @@ bool SurfaceDisplay::start_hardware()
             iomfbSetDisplayRefreshProperties(self);
         },
         [](OSObject *p) { return static_cast<SurfaceDisplay *>(p)->displayOn && surface6::displayStats.frames; },
-        [](OSObject *p) { return static_cast<SurfaceDisplay *>(p)->proveStill(); }});
+        [](OSObject *p) { return static_cast<SurfaceDisplay *>(p)->proveStill(); },
+        [](OSObject *p) { return static_cast<SurfaceDisplay *>(p)->proveFollow(); }, &followWanted, &followNow});
 #endif
     return true;
 }
@@ -817,6 +849,7 @@ unsigned SurfaceDisplay::switchRate(unsigned to, bool force)
     if (m7::Broker::read(transfers.dpu.enabled) &&
         (m7::Broker::read(transfers.dpu.phase) == m7::Broker::InFlight || scan.pending ||
          engine.display.queued || engine.display.pending)) return Why::Busy;
+    engine.display.unfollow();
     if (engine.display.stretched) engine.display.stretch(false);
     const unsigned why = rate->rate.change(to == 120 ? rate->rate.fast : rate->rate.slow, force);
     if (why == Why::Fine) hz = to;
@@ -830,14 +863,69 @@ unsigned SurfaceDisplay::proveStill()
     return rate->still.prove(*rate, rate->rate);
 }
 
+// The same for PanelFollow.h, when somebody switches it on. The desktop is there by then, and stands for that time.
+unsigned SurfaceDisplay::proveFollow()
+{
+    auto &d = engine.display;
+    if (!rate->rest.ready) return m7::FollowWhy::Still;
+    if (panelRest && panelRest->resting()) return m7::FollowWhy::Busy;
+    if (hz != 120 || !displayOn || d.follow.on || transfers.nativePending() || scan.pending || d.queued || d.pending) return m7::FollowWhy::Busy;
+    if (d.stretched) d.stretch(false);
+    return rate->proof.prove(*rate, rate->rate);
+}
+
+void SurfaceDisplay::endLong(OSObject *owner, IOTimerEventSource *)
+{
+    auto *self = static_cast<SurfaceDisplay *>(owner);
+    if (self->engine.display.follow.on && self->engine.live()) self->engine.display.endLong();
+}
+
+// Once in a step. True: the refresh follows what is shown, and nobody else has it in hand.
+bool SurfaceDisplay::follow(bool usable, unsigned nowMs)
+{
+    using Follow = m7::PanelFollow;
+    auto &d = engine.display;
+    auto &f = d.follow;
+    auto *pace = transfers.trace.data ? transfers.trace.data->pointer.pace : nullptr;
+    const auto refuse = [&](unsigned why) {
+        rate->followWhy = why;
+        rate->followReady = false;
+        d.unfollow();
+        IOLog("Surface display: the refresh follows no more in this start (%u)\n", why);
+    };
+    rate->following = &f;
+    const bool wanted = usable && endTimer && hz == 120 && rate->followReady && __atomic_load_n(&followWanted, __ATOMIC_ACQUIRE) && pace && pace->clock.period;
+    if (wanted && !f.on) {
+        if (d.stretched) d.stretch(false);
+        f.begin(pace->clock.period, f.most ? f.most : unsigned(Follow::top), d.get(d.frame));
+        followTicks = 0;
+    } else if (!wanted) d.unfollow();
+    if (f.on) {
+        if (!d.followed(nowMs)) refuse(m7::FollowWhy::Latch);
+        else if (!(++followTicks % 128) && rate->rate.dry()) refuse(m7::FollowWhy::Dry);
+        else if (!(followTicks % 1024)) {
+            if (f.odd - followOdd > 32) refuse(m7::FollowWhy::Odd);
+            followOdd = f.odd;
+        }
+    }
+    __atomic_store_n(&followNow, !rate->followReady && rate->followWhy != m7::FollowWhy::Off ? -int(rate->followWhy) : f.on ? 1 + f.slow : 0, __ATOMIC_RELAXED);
+    if (f.on) return true;
+    // A still picture needs the four steps again (PanelStill.h).
+    if (!usable || !f.most || f.most == Follow::top) return false;
+    if (!d.queued && !d.pending && !d.waiting() && !scan.pending && !transfers.nativePending() && !d.relength(Follow::top)) f.most = 0;
+    return true;
+}
+
 // Once in a refresh: a picture that has not changed for a second is shown 30 times a second (PanelStill.h). The next flush ends that.
 void SurfaceDisplay::rest()
 {
     if (!rate || !rate->rest.ready) return;
     __atomic_store_n(&stillReady, 1u, __ATOMIC_RELAXED);
     auto &d = engine.display;
-    const bool may = displayOn && scan.ready && !scan.out && !pumping && !scan.pending && !transfers.nativePending() &&
-        m7::Broker::read(transfers.dpu.enabled);
+    const bool usable = displayOn && scan.ready && !scan.out && !pumping && m7::Broker::read(transfers.dpu.enabled) &&
+        !(panelRest && panelRest->resting());       // a panel that has not come back yet (PanelRest.h)
+    if (follow(usable, surface6::uptimeMs())) { __atomic_store_n(&stillNow, unsigned(d.stretched), __ATOMIC_RELAXED); return; }
+    const bool may = usable && !scan.pending && !transfers.nativePending();
     rate->rest.off = __atomic_load_n(&stillOff, __ATOMIC_RELAXED);
     if (d.stretched && (!may || rate->rest.off)) d.stretch(false);
     const unsigned now = surface6::uptimeMs();
@@ -882,6 +970,11 @@ IOReturn SurfaceDisplay::stop_hardware_gated()
         flipTimer->cancelTimeout();
         flipTimer->disable();
         getWorkLoop()->removeEventSource(flipTimer);
+    }
+    if (endTimer) {
+        endTimer->cancelTimeout();
+        endTimer->disable();
+        getWorkLoop()->removeEventSource(endTimer);
     }
 #endif
     if (timer) {
@@ -1588,6 +1681,7 @@ extern "C" kern_return_t surface_display_start(kmod_info_t *, void *)
 #ifdef SURFACE_M7
     if (!m7::makeBroker()) return KERN_FAILURE;
     sysctl_register_oid(&sysctl__debug_surface_still);
+    sysctl_register_oid(&sysctl__debug_surface_follow);
     sysctl_register_oid(&sysctl__debug_surface_shift);
     sysctl_register_oid(&sysctl__debug_surface_sizes);
     sysctl_register_oid(&surface6::sysctl__debug_surface_panel_rest);

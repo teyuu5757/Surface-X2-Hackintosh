@@ -201,7 +201,8 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/video", "SurfaceVideo.cpp DeepEncoder.h HeldSurfaces.h PictureCopy.h VideoEngine.h VideoPower.h VideoRoom.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch "
             "patches/0002-x1evpu33decoder-sixteen-films.patch patches/0003-x1evideoparavirt-wide-films-and-a-full-queue.patch "
             "patches/0004-x1evpu33decoder-memory-without-the-lock.patch patches/0005-x1evpu33decoder-nobody-waits-with-the-lock.patch "
-            "patches/0006-x1evpu33decoder-a-damaged-part-has-an-answer.patch patches/0007-x1evideoparavirt-ten-bits.patch")
+            "patches/0006-x1evpu33decoder-a-damaged-part-has-an-answer.patch patches/0007-x1evideoparavirt-ten-bits.patch "
+            "patches/0008-x1evpu33decoder-all-have-heard-of-the-failure.patch")
         add("drivers/npu", "SurfaceNpu.cpp NpuStart.h NpuLink.h NpuCalls.h NpuSession.h NpuListener.h NpuBoard.h NpuDoor.h Wishes.c AneQueue.h AneBoard.h AneDoor.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-cdsp", "X1ECdspCore.c X1ECdspCore.h X1ECdspAbi.h")
         add("drivers/usb4", "SurfaceUSB4.cpp Cable.h CableDisk.h Usb4Trial.h Usb4Link.h Usb4Disk.h Usb4Pcie.h TunnelBoard.h Usb4Router.h Usb4Phy.h Usb4Ports.h PlugLink.h Screen.h ScreenLink.h")
@@ -244,7 +245,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
                                    ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuScale.h "
                                     "GpuLadder.h RingTrial.h LineTrial.h GpuRegisters.h ScanStore.h SurfaceGPU.cpp SurfaceGPU.h Broker.h FrameClient.h firmware.py"),
                                    ("drivers/gpu/turnip", "SurfaceTurnip.cpp SurfaceTurnip.h RingChecks.h X285Lists.h kernel_objects.py"),
-                                   ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h PanelStill.h RateDriver.h ScreenHead.h ScreenPipe.h")):
+                                   ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h PanelStill.h PanelFollow.h FollowProof.h RateDriver.h ScreenHead.h ScreenPipe.h")):
                 for name in listed.split():
                     result[folder + "/" + name] = kc.digest(ROOT / folder / name)
             result["turnip-trees"] = kc.digest(turnip_stamp())

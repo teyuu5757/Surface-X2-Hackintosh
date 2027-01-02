@@ -37,6 +37,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - GPU 分成两部分。`drivers/gpu/` 是 Surface 自己的驱动，`drivers/gpu/turnip/` 是移植过来的 TurnipMetal：
   - `SurfaceGPU.cpp` 是 GPU 的服务，启动它的工作线程；程序打开 GPU 也经过它。它链接在显示扩展里，因为两者共用 `Broker.h` 里的结构。
   - `GpuTrial.h` 负责上电、时钟、SMMU、GMU 固件、卡死后的恢复（`turnipRevive`）和关闭，`GpuMemory.h`、`GpuProtocol.h` 和 `GpuRegisters.h` 是它用到的页表、消息和寄存器表。`GpuDriver.h` 把它接到真实硬件上，写日志，并按负载和温度调频（规则在 `GpuScale.h`，可用的档位由 `GpuLadder.h` 决定）。
+    - `GpuEase.h` 让放视频或动态壁纸时 GPU 用较低的频率，每次开机都是关着的。`debug.surface_gpu_ease`（30 到 160）规定最近几秒里最慢的那张画面最多可以占用一个刷新周期的百分之几；画面稳定地来、又没有程序在用 GPU 时，频率按这个限度逐级下降。有画面用时过长（包括还没画完的），或者有程序交来任务，立刻回到最高档。`debug.surface_gpu_pictures` 显示各张画面占用了刷新周期的多少。
   - `Broker.h` 把桌面的每一帧从显示驱动交给 GPU，再交给屏幕。`FrameClient.h` 让 SurfaceDrag 读取每一帧到达屏幕的时间。
   - `X1ECpuMetal.cpp` 向系统登记显卡，写明由哪个驱动绘制。
 - `drivers/gpu/turnip/` 把 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)（1.2.0，提交 13d1782；BSD-2-Clause-Patent，内核部分和 Mesa 补丁为 MIT）编给 Adreno X2-85：
@@ -118,7 +119,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `drivers/wifi/WifiCountry.h` 从附近路由器的广播里得出国家码，再由 `surface_mhi.py` 交给无线组件。`WifiLink.h` 从网络的广播里看出它是第几代 Wi-Fi、频道多宽，只用于显示。`WifiScanCacheNotify.h` 来自国光的项目，在系统取走扫描结果后再通知一次。隔空投送的接口 `awdl0` 由启动参数 `x1e-awdl=1` 打开（`installer/desktop.py`）。
 - 无线电在数据包之间是否打盹：`debug.surface_wifi_rest`，0 从不（每次开机都是这样），1 总是，-1 听 macOS 的。ath12k 收不到这个变化，在 Linux 里也一样；`surface_mhi.py`（`SLEEP`）把它转告固件，并让无线电在接入点的每个 DTIM 醒来，与 2026 年 7 月以后的 Linux 相同。`debug.x1e_wifi_stats` 的 `rest:` 一行写着固件被告知了什么。
 - `drivers/display/SurfacePanel.cpp` 处理面板亮度和触控驱动的请求，与同一扩展里的显示驱动分开。
-- 刷新率：`drivers/display/PanelRate.h` 在 60 和 120 Hz 之间切换，`PanelStill.h` 让静止的画面降到 30 Hz，并在每次开机时先验证；`RateDriver.h` 决定什么时候做这些事。
+- 刷新率：`drivers/display/PanelRate.h` 在 60 和 120 Hz 之间切换，`PanelStill.h` 让静止的画面降到 30 Hz，并在每次开机时先验证；`PanelFollow.h` 让刷新率跟着内容变（开机时关闭，由 `debug.surface_follow` 打开），`FollowProof.h` 在第一次打开时先验证；`RateDriver.h` 决定什么时候做这些事。
   - 亮度：`Panel.h` 写面板并读回核对，`X1EBacklight.h` 是交给系统的亮度服务，也负责熄屏和重新点亮。点亮失败会一直重试。
     - `PanelLight.h` 是在 Surface 上量出的“档位 → 亮度”曲线。以前按正比换算，除了最高档都比系统要的暗，滑块一半时只有应有亮度的三分之一左右。
     - 滑块的 17 档由 `X1EBacklight.h` 的 `kSliderNits` 给出：从 2 到 600 尼特，正中间是 140，每一档的涨幅比前一档略大，看起来均匀。系统自己算的曲线在中间有一个拐点。

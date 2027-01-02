@@ -141,6 +141,32 @@ static int mostSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 }
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_most,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,mostSwitch,"I","Surface GPU: the highest row of its clock, 1 to 9");
 
+// debug.surface_gpu_ease (GpuEase.h): a lower clock for a film or a moving wallpaper. 0, off, as after every start; 30 to 160, how many percent of a refresh its slowest picture may take.
+static int easeSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
+{
+    const int now=int(__atomic_load_n(&m7::easeWish,__ATOMIC_ACQUIRE));
+    int wanted=0,err=SYSCTL_OUT(req,&now,sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err=SYSCTL_IN(req,&wanted,sizeof(wanted)))) return err;
+    if (wanted && (wanted<int(m7::Ease::least) || wanted>int(m7::Ease::highest))) return EINVAL;
+    __atomic_store_n(&m7::easeWish,unsigned(wanted),__ATOMIC_RELEASE);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_ease,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,easeSwitch,"I","Surface GPU: a lower clock for films, the percent of a refresh that a picture may take, or 0");
+
+// debug.surface_gpu_pictures, to read only: how many pictures took how much of a refresh of the GPU since the start, each up to the percentage in SIZES and the last beyond it, at the rule's clock and at
+// a lower one (GpuEase.h); ROW: the lower one that it is at, or 0; NEED: MHz at which the slowest picture of the last seconds would take a whole refresh; VOTES: how often the clock was set.
+static int pictures(struct sysctl_oid *,void *,int,struct sysctl_req *req)
+{
+    using m7::Pictures;using m7::PictureNote;
+    char text[420];
+    int n=snprintf(text,sizeof(text),"v=1 wish=%u why=%u row=%u beat=%u need=%u alarms=%u votes=%u sizes=25,40,55,70,85,100,120,more",__atomic_load_n(&m7::easeWish,__ATOMIC_RELAXED),
+        Pictures::read(PictureNote::why),Pictures::read(PictureNote::row),Pictures::read(PictureNote::beat),Pictures::read(PictureNote::need),Pictures::read(PictureNote::alarms),Pictures::read(PictureNote::votes));
+    for (unsigned k=0;k<2;k++) for (unsigned i=0;i<Pictures::bins;i++) n+=snprintf(text+n,sizeof(text)-n,"%s%u",i ? ",":k ? " eased=":" ruled=",Pictures::read(PictureNote::in[k][i]));
+    return SYSCTL_OUT(req,text,size_t(n)+1);
+}
+SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_pictures,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,nullptr,0,pictures,"A","Surface GPU: how much of a refresh each picture took of it");
+
 // debug.surface_gpu_price: what handing a job to the GPU costs the processor, lock by lock and register by register (turnip/patches/0025). 1 begins to
 // count, 0 stops; reading it shows the sums. Off at the start: then each place has one branch more and nothing else.
 static int priceSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
@@ -172,6 +198,8 @@ bool SurfaceGPU::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_gpu_far);
     sysctl_register_oid(&sysctl__debug_surface_gpu_price);
     sysctl_register_oid(&sysctl__debug_surface_gpu_most);
+    sysctl_register_oid(&sysctl__debug_surface_gpu_ease);
+    sysctl_register_oid(&sysctl__debug_surface_gpu_pictures);
     // 27.3-1.0.15. Before the worker, which turns the cache on by itself.
     unsigned share=0;
     if (PE_parse_boot_argn("surface_gpu_cache",&share,sizeof(share)) && share<=2) __atomic_store_n(&m7::cacheWish,share,__ATOMIC_RELEASE);
