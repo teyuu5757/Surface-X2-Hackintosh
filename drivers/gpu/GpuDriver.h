@@ -579,8 +579,8 @@ struct Device {
         journal.line("M7 turnip off facts when=%u us=%u switch=%x state=%x fence=%x,%x keep=%x,%x power=%x gmu=%x cx=%x,%x at=%u\n",when,us,is[0],is[1],is[2],is[3],is[4],is[5],is[6],is[7],is[8],is[9],surface6::uptimeMs());
         journal.flush();
     }
-    void offNight(const OffState &s,bool back) {
-        journal.line("M7 turnip off in the dark: the whole GPU did not %s, napwhy=%x naps=%u at=%u\n",back ? "go down in order, not again in this start":"come back",s.napWhy,s.naps,surface6::uptimeMs());
+    void offNight(const OffState &s,bool back,unsigned keep,unsigned late) {
+        journal.line("M7 turnip off in the dark: the whole GPU did not %s, napwhy=%x naps=%u keep=%x late=%x us=%u at=%u\n",back ? "go down in order, not again in this start":"come back",s.napWhy,s.naps,keep,late,s.us,surface6::uptimeMs());
         journal.flush();
     }
     void offIdle(const OffState &s,bool again) {

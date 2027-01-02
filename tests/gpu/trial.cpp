@@ -288,7 +288,7 @@ struct Bus {
     unsigned judged=0, facts[3]={}, idles=0, retold=0;
     void offFacts(unsigned when,const unsigned (&)[10],unsigned) {assert(when<3);++facts[when];}
     unsigned badNights=0;
-    void offNight(const OffState &s,bool) {assert(s.napWhy);++badNights;}
+    void offNight(const OffState &s,bool,unsigned,unsigned) {assert(s.napWhy);++badNights;}
     void offIdle(const OffState &s,bool anew) {assert(s.effect.said==OffEffect::None && s.again<=3);++idles;retold+=anew;}
     bool offBySelf() const {return bySelf;}
     void offJudged(const OffState &s) {assert(s.self==OffState::Clean || s.self==OffState::Unclean);++judged;}
@@ -329,23 +329,27 @@ struct Bus {
     // The machine sleeps before the FREEZE-th access to a register from here on: every processor stands still where it is, and only the GPU's firmware goes on. It takes the power if nobody holds it. The display
     // goes dark for it and comes back. By the kernel's clock no time has passed; JUMPS: as if it had.
     unsigned touches=0, freeze=0, slept=0, jumps=0;
-    bool relights=false;
+    bool relights=false, sleptMute=false;
     void touch() {
         if (!offTicks) return;
         if (++touches!=freeze) return;
-        slept=1+(dark || collapse());
+        slept=1+(dark || collapse());sleptMute=mute;
         if (!resting()) {dim=relights=true;}
         us+=jumps;
     }
     // The whole GPU goes down for a dark display (GpuTrial.h, nap): first as at the end, until the GMU has answered that it sleeps, and then as in a recovery.
     bool dim=false, mute=false, lazy=false, once=false;
     unsigned nights=0;
+    // STALE: the bus's answer of an earlier halt is still there, and never goes. KEEPS: something else holds GX, and the GMU cannot take it. NIGHTFREEZE: the machine sleeps before that access on the way down.
+    bool stale=false, keeps=false;
+    unsigned droppedAt=0, nightFreeze=0;
+    void rest() {if (gentle() && offTicks && drops && !dark && !keeps && us-droppedAt>=300) collapse();}
     // Once it has been let go nobody comes to GX again, nor to the power sequencer unless the GMU is to be started anew.
     bool gone(unsigned dw) const {return drops && dw<(turnip::dozing==2 ? 0x14000u:0x1b400u) && !(dw>=0x3c00 && dw<=0x3c46);}
     void comeIn();
     bool gentle() const {return turnip::dozing==1;}
     bool resting() const {return dim;}
-    void silent(bool on) {assert(mute!=on);mute=on;if (on) ++nights;else {down=false;turnip::dozing=0;if (once) {once=false;revive=1;}}}
+    void silent(bool on) {assert(mute!=on);mute=on;if (on) {++nights;if (nightFreeze) freeze=touches+nightFreeze;}else {down=false;turnip::dozing=0;if (once) {once=false;revive=1;}}}
     void light() {
         if (dark && loses) regs[loses]=0x10;
         dark=false;regs[0x1f7e8]=regs[0x1f7e9]=regs[0x23b10]=0;
@@ -354,7 +358,7 @@ struct Bus {
     bool recovers(unsigned dw,unsigned v) {
         if (!turnip::halts || down || gentle()) return false;
         order.push_back(dw);order.push_back(v);
-        if (dw==0x815) {assert(v==3);regs[dw]=3;}
+        if (dw==0x815) {assert(v==3);regs[dw]=1;}               // as on the Surface: it never reads 3
         else if (dw==0xa && revive!=2) regs[0xb]=v;
         else if (dw==0x3c45) {
             if (revive!=2) regs[0x3c46]=v;
@@ -488,7 +492,10 @@ struct Bus {
         assert(!pool.released && (t.ready || t.revivals || turns) && t.acks==5+t.acdAcks+offAcks && t.el==2 && event==(samples==1 ? Entry:StopCp));
         return !logFull;
     }
+    std::vector<DrainState> nightDrains;
     bool recordDrain(const Trial<Bus,Pool> &t,unsigned event) {
+        // Of a rest in the dark that did not go down in order, when the disk may be written again.
+        if (event==8) {assert(!mute && t.drain.why && t.drain.path==3);nightDrains.push_back(t.drain);return !logFull;}
         assert(event==++drains);
         if (event<5) assert(!pool.released);
         if (event==1 && (mode==RearmAck || mode==IdleHigh || fault>=Reacquired)) regs[0x3c46]=3;
@@ -602,6 +609,7 @@ struct Bus {
         // before the CP runs, which the Surface has not been asked.
         touch();
         if (!guard.may(dw,false)) return ~0u;
+        if (dw==0x1f7e9) rest();
         if (dw==0xe11 && comes && guard.on==OffGate::Guarded) {--comes;comeIn();return regs[dw]^2;}
         assert(!dark || !graphics(dw));
         if (dw>=0x1434a && dw<0x14a00) return 1;            // the votes have gone out
@@ -628,7 +636,7 @@ struct Bus {
         touch();
         if (!guard.may(dw,true)) return;
         guard.wrote(dw,v);
-        if (dw==0x1f994 && v==1u<<30 && !guard.on) held=true;
+        if (dw==0x1f994 && v==1u<<30 && !guard.on) {held=true;if (gentle() && drops) {turnip::dozing=0;drops=0;}}
         if (guard.on==OffGate::Guarded) {
             // A write behind the fence wakes it and is lost.
             if (dark && OffGate::fenced(dw)) {light();return;}
@@ -659,6 +667,7 @@ struct Bus {
         assert(!gone(dw));
         if (dw==0x1f994 && v==(1u<<31)) {
             assert(!drops++);
+            if (gentle()) {held=false;droppedAt=us;if (stale) regs[0x3c46]=3;}
             if (fault==IdleStuck) regs[0x1f7e9]=3;
             if (mode==AckAfterDrop) regs[0x3c46]=3;
             if (mode==RearmAck) regs[0x3c46]=0;
@@ -666,7 +675,7 @@ struct Bus {
             if (mode==Ifpc) {regs[0x1f7e9]=3;regs[0x1f7e8]=3;}
         }
         if (dw==0xa && (drains || gentle())) {
-            assert(!drops && v==unsigned(!gxWrites) && gxWrites<2);
+            assert(!gentle() && !drops && v==unsigned(!gxWrites) && gxWrites<2);
             ++gxWrites;
             if (!v && fault==GxReqHeld) return;
             if (v && mode==RearmAck) regs[0x3c46]=0;
@@ -680,12 +689,12 @@ struct Bus {
             assert((!v && (gbifStep==1 || gbifStep==2)) || v==gbifStep+1);
             gbifStep=v ? v:3;
             if (!v) ++cycles;
-            if (fault==CxNoLatch && v) return;
+            if ((fault==CxNoLatch && v) || (gentle() && stale)) return;
             if (mode==SlowStop) pending=8;
             else if (fault!=StaleHalt && !((v==1 && fault==ClientTimeout) || (v==2 && fault==ArbTimeout) ||
                        (!v && fault==ClearTimeout))) regs[0x3c46]=v;
         }
-        if (dw==0x815 && v==3) {assert(!drops);++halts;}
+        if (dw==0x815 && v==3) {assert(!drops && !gentle());++halts;}       // for a rest in the dark nobody touches the CP
         if (dw==0x1fc10 && !v && fault==CounterHeld) return;
         if (dw==0x1f800 && v && requests==6 && mode==SlowStop) pending=8;
         if (dw==0x1f993 && !v && fault==MaskLost) return;
@@ -806,7 +815,8 @@ struct Bus {
             if (fault==Reacquired) regs[0x3c45]=1;
             if (fault==LatePartial) regs[0x3c46]=2;
             if (fault==PostFault) regs[0x3c46]=~0u;
-            if (turnip::dozing) {turnip::dozing=2;if (lazy) return;dark=true;}
+            // Who is told to rest between pictures is not asked to sleep before it does.
+            if (turnip::dozing) {assert(dark==(offTicks!=0));turnip::dozing=2;if (lazy) return;dark=true;}
             regs[0x1f7e9]=15;
             regs[0x1f7e8]=fault==InvalidGx ? ~0u:fault==GxOn ? 2:3;
             if (fault==BusyAfterSleep) regs[0x23b0c]=1u<<30;
@@ -1162,7 +1172,7 @@ static void recovery() {
         if (ok!=back) fprintf(stderr,"recovery %u: ok %u step %u sub %u why %u late %x end %u stop %u drain %x %x %x %x clear %x acks %x %x %x\n",how,ok,r.step,t.sub,t.drain.why,r.late,t.otherEnd,t.stopped,t.drain.request,t.drain.initialAck,t.drain.gxRequest,t.drain.gxInitial,t.drain.clear,t.drain.gxAck,t.drain.client,t.drain.arbiter);
         assert(ok==back && t.revivals==1 && bus.revivals==1 && turnip::stops==1);
         assert(turnip::poweredThen==(how!=8) && bus.first.powered==unsigned(how!=8) && r.why==(how==8 ? 8u:2u));
-        assert(bus.first.late==(how==2 ? 14u:0u) && !r.votes);
+        assert(bus.first.late==(how==2 ? 15u:unsigned(how!=8)) && !r.votes);
         // Once if it comes back, and otherwise four times, for longer in the dark each time; what it was is told.
         assert(r.tries==(back ? 1u:4u) && bus.failed==(back ? 0u:4u) && bus.rested==(back ? 0u:305u) && t.off.bad.count==bus.failed);
         if (!back) assert(t.off.bad.why==r.why && t.off.bad.step==r.step && t.off.why==OffState::Gone && t.off.state==OffState::Ended && !t.off.us && bus.told.why==OffState::Gone);
@@ -1817,11 +1827,11 @@ static void naps() {
 // 27.3-1.1.20: one rule for both. Lit, it goes off between two pictures; dark, all of it goes down when nobody has a job, and behind that it goes off between two pictures again.
 static void nights() {
     using O=OffState;
-    enum Case {Light,Jobs,Leaves,Asleep,Switched,Lazy,Once,Dead,Cases};
+    enum Case {Light,Jobs,Leaves,Asleep,Switched,Lazy,Once,Dead,Stale,Keeps,Cases};
     for (unsigned how=0;how<Cases;how++) {
         Pool pool{};
         Bus bus(pool);
-        bus.revive=1;bus.most=8000;
+        bus.revive=1;bus.most=8000;bus.stale=how==Stale;bus.keeps=how==Keeps;
         Trial<Bus,Pool> t(bus,pool,images());
         t.route=3;t.acd=AcdWanted;bus.acdTest=1;
         turnip::failAt=turnip::rounds=0;turnip::revives=turnip::dead=0;turnip::worked={};turnip::woken={};turnip::shy=false;turnip::dozing=0;turnip::wish=false;
@@ -1834,7 +1844,7 @@ static void nights() {
                 if (!bus.dark) return;
                 if (!slept) {slept=bus.us;assert(bus.us-began>=t.napLeast-400000);before=offs;}
                 assert(bus.guard.on==OffGate::Guarded && turnip::halts && !bus.offTicks);      // the GMU is in reset, and has forgotten everything
-                if ((how==Light || how==Lazy) && bus.us-slept>=3000000) bus.dim=false;
+                if ((how==Light || how==Lazy || how==Stale) && bus.us-slept>=3000000) bus.dim=false;
                 if (how==Asleep && bus.us-slept>=1000000) bus.offWished=0;
                 if (how==Jobs && bus.us-slept>=1000000) {turnip::wish=true;slept=0;began=bus.us-t.napNeed;}
                 if (how==Once || how==Dead) {bus.revive=7;bus.once=how==Once;bus.dim=false;}
@@ -1844,7 +1854,7 @@ static void nights() {
             if (bus.dark && !bus.dim) {bus.wr(0x807,bus.regs[0x807]);turnip::worked.busyUs+=300;}
             else if (bus.guard.on==OffGate::Guarded && bus.collapse()) {++offs;behind+=bus.nights!=0;}
             if (n==500) {assert(t.off.us==300 && t.off.state==O::On && offs>50 && bus.turns==1 && !bus.nights);bus.dim=true;began=bus.us;}
-            if (how==Lazy && bus.nights && n==3000) bus.dim=false;              // dark for a while longer, and it is not tried again
+            if ((how==Lazy || how==Keeps) && bus.nights && n==3000) bus.dim=false;              // dark for a while longer, and it is not tried again
             if (bus.dim && bus.dark) return;
             if (n==bus.most-1 && bus.dark) bus.light();
         };
@@ -1860,7 +1870,11 @@ static void nights() {
         if (how==Dead) {assert(!ok && o.why==O::Gone && bus.revivals==1 && bus.failed==4 && marks=="?-");continue;}
         assert(ok && t.otherEnd==1 && t.released && pool.released && t.restored && !t.drain.why && !bus.guard.on && !bus.dark);
         switch (how) {
-        case Light: assert(marks=="?+" && o.naps==1 && o.napMs>=3000 && o.napMs<3200 && o.state==O::On && t.offTold==300 && behind>100 && bus.turns==1 && !bus.revivals && !o.unequal);break;
+        case Light: case Stale: assert(marks=="?+" && o.naps==1 && o.napMs>=3000 && o.napMs<3200 && o.state==O::On && t.offTold==300 && behind>100 && bus.turns==1 && !bus.revivals && !o.unequal && !o.napWhy && t.offNights &&
+            bus.nightDrains.empty() && t.napDrain.cxLatch==3 && t.napDrain.idle==3 && t.napDrain.initialAck==(how==Stale ? 3u:0u));break;
+        // GX was held by somebody until the end of the patience. It is held again, done as in a recovery, and the journal has all of it.
+        case Keeps: assert(marks=="?+" && o.state==O::On && !o.why && o.napWhy==(GmuIdle|1u<<8) && bus.nights==1 && bus.badNights==1 && bus.nightDrains.size()==1 && bus.nightDrains[0].why==GmuIdle && !t.offNights && behind>100 && !bus.revivals &&
+            t.offTold==300);break;
         case Jobs: assert(marks=="?+" && o.naps>=3 && o.naps==turnip::revives-1 && t.offTold==300 && behind && bus.turns==1 && !bus.revivals);break;
         case Leaves: assert(marks=="?+" && o.naps==1 && bus.turns==1);break;
         case Asleep: assert(marks=="?+" && o.state==O::Not && o.naps==1 && !bus.revivals);break;          // held on behind it
@@ -1870,7 +1884,40 @@ static void nights() {
         }
     }
     turnip::wish=false;turnip::dozing=0;turnip::worked={};turnip::woken={};
-    puts("PASS one rule for a lit and a dark display: between two pictures, then all of it, and between two pictures again");
+    // The display goes dark and the machine falls asleep a few seconds later: every processor stands still before any access to a register on the way down, and goes on behind it. JUMPS: as if the time had passed
+    // for the kernel's clock as well, and then an answer may seem to be late, but the GPU is there.
+    unsigned asleep=0;
+    for (unsigned jumps:{0u,58000000u}) for (unsigned at=1;;at+=jumps ? 9:1) {
+        Pool pool{};
+        Bus bus(pool);
+        bus.revive=1;bus.most=1100;bus.nightFreeze=at;bus.jumps=jumps;
+        Trial<Bus,Pool> t(bus,pool,images());
+        t.route=3;t.acd=AcdWanted;bus.acdTest=1;
+        turnip::failAt=turnip::rounds=0;turnip::revives=turnip::dead=0;turnip::worked={};turnip::woken={};turnip::shy=false;turnip::dozing=0;turnip::wish=false;
+        bus.offTest=1;
+        unsigned slept=0,behind=0;
+        bus.display=[&] {
+            const unsigned n=bus.pauses;
+            if (n==10) bus.offWished=300;
+            if (bus.mute) {if (bus.dark && !slept) slept=1+bus.us;if (slept && bus.us+1-slept>=1000000) bus.dim=false;return;}
+            if (bus.nights && !bus.dim) bus.nightFreeze=0;
+            if (bus.nights && n>900) bus.dim=false;
+            if (bus.dark && !bus.dim) {bus.wr(0x807,bus.regs[0x807]);turnip::worked.busyUs+=300;}
+            else if (bus.guard.on==OffGate::Guarded && bus.collapse()) behind+=bus.nights!=0;
+            if (n==200) bus.dim=true;
+            if (n==bus.most-1 && bus.dark) bus.light();
+        };
+        const bool ok=t.run(M7_REQUIRED);
+        const auto &o=t.off;
+        if (!bus.slept || !bus.sleptMute) {assert(at>20 && ok);break;}        // it was down already
+        ++asleep;
+        const bool good=ok && o.state==O::On && !o.why && bus.nights && !bus.revivals && !bus.guard.refused && behind && t.offTold==300 && (jumps || (!o.napWhy && t.offNights));
+        if (!good) fprintf(stderr,"a sleep before access %u of the way down, jump %u: ok %u state %u why %u napwhy %x nights %u revivals %u refused %u behind %u told %u\n",at,jumps,ok,o.state,o.why,o.napWhy,bus.nights,bus.revivals,
+            bus.guard.refused,behind,t.offTold);
+        assert(good);
+    }
+    turnip::dozing=0;turnip::worked={};
+    printf("PASS one rule for a lit and a dark display: between two pictures, then all of it, and between two pictures again; and %u sleeps of the machine on the way down\n",asleep);
 }
 // The display's thread, SurfaceScanout.h over the Broker, whose gate is turnipShow()'s.
 static void desktop() {
