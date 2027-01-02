@@ -56,7 +56,7 @@ public:
 OSDefineMetaClassAndStructors(SurfaceButtonsDevice, IOHIDDevice)
 
 namespace {
-uint64_t counter() { uint64_t v; __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(v)); return v; }
+uint64_t counter() { uint64_t v; __asm__ volatile("isb\n mrs %0, cntpct_el0" : "=r"(v)); return v; }
 uint64_t frequency() { uint64_t v; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v)); return v; }
 
 // The registers of the power management chips, waited for on the clock: IODelay would put the thread to sleep, and a processor whose interrupts are off must not wait like that at all.
